@@ -4,6 +4,7 @@
 用法:
   netgen.py --check                 仅校验 /etc/dert/config.json 并输出结果
   netgen.py --stage STAGE_DIR       校验并生成全部原生配置到 STAGE_DIR（保留相对路径）
+  netgen.py --singbox-marks auto|legacy|high   sing-box mark 方案（缺省 auto=探测）
 输出（stdout）为 JSON：{ok, files:[{path,mode,content_b64}], networkd:bool, pppoe:bool, cake:bool, nft:bool, summary}
 永不写真实路径——写盘由 dert-priv 用原子方式完成。
 """
@@ -12,6 +13,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 import sys
 
 # 数据路径跟随 DERT_FSROOT 测试缝（v0.1.87）：未设时与生产路径逐字符相同。
@@ -31,6 +33,96 @@ ULA_PREFIX = "fda1:9e3a:8b7f"   # DebRT 固定默认 ULA（见 COEXISTENCE.md，
 # v0.1.137 改回 1492。注意 v6 也走 PPPoE（ppp0 有全局 v6 地址、enp4s0 没有），
 # 所以 v6 的 MTU 上限同样是 1492，不存在「v6 走原生 1500」。
 PPPOE_MTU = 1492
+
+# ---------------------------------------------------------------------------
+# sing-box auto_redirect 的 mark 适配（v0.1.144）。
+#
+# 背景：sing-tun 的 auto_redirect 内部 mark 是**编译进二进制的常量**，且 sing-box
+# 1.14.5 起整体挪到了高位（sing-tun cbdec1b "Fix auto-redirect marks clashing
+# with other programs"；1.14.4 依赖 040db71fcd33=旧值，1.14.5/1.14.6 依赖
+# adc31e26d330=新值，go.mod 实证）：
+#   ≤ 1.14.4: Input=0x2023  Output=0x2024  Reset=0x2025
+#   ≥ 1.14.5: Input=0x04000000  Output=0x08000000  Reset=0x10000000
+# DebRT 有两处「借用」这些语义——写死任何一套，另一套 sing-box 上就是全网
+# DNS 被 hijack 成 fakeip（真机 2026-11-29：升 1.14.6 后 dnsmasq 上游查询落进
+# tun0，google.com 全网解析成 fc00::90）：
+#   · dns_bypass：给本机 DNS 打 OutputMark，借 ip rule 9000 走 main 表（P3-19）；
+#   · flowlog 的 "tun" 分类：InputMark 标记的包会进 tun0。
+# 所以按三层探测取真值，取不到时默认新方案（≥1.14.5 是现在的主流）：
+#   1. 活 ip rule：sing-tun auto_route 装的 9000/9001 规则里就带着真值
+#      （`fwmark 0x8000000/0x1c000000 goto 9002` / `fwmark 0x4000000 lookup 2022`），
+#      运行中的 sing-box 是绝对真值；
+#   2. `sing-box version` ≥ 1.14.5 → 新方案（sing-box 停着时也能判）；
+#   3. 默认新方案。
+# nft 文本统一补零到 8 位十六进制（0x2023 → 0x00002023），与既有产物风格一致。
+# 进程内缓存一份：flowops 开关一次只探测一次；mark 只随 sing-box **重启**变化，
+# 而本模块的消费方（netgen CLI / flowops CLI）都是短命进程，不会跨重启存活。
+MARKS_LEGACY = ("0x00002023", "0x00002024")   # (InputMark, OutputMark)  sing-box ≤ 1.14.4
+MARKS_HIGH = ("0x04000000", "0x08000000")     # (InputMark, OutputMark)  sing-box ≥ 1.14.5
+_MARKS_CACHE = None
+
+
+def _pad_mark(v):
+    """`0x2023` / `0x4000000` → `0x00002023` / `0x04000000`（8 位十六进制）。"""
+    return "0x%08x" % int(v, 16)
+
+
+def parse_marks_from_iprules(text):
+    """从 `ip rule show` 输出提取 sing-tun auto_route 的 (InputMark, OutputMark)。
+
+    判据是 sing-tun auto_route 的固定挂点，两套方案同构：
+      9000: ... fwmark <Output>[/<mask>] goto 9002
+      9001: ... fwmark <Input>[/<mask>] lookup 2022
+    带掩码的新写法取**第一个值**（0x8000000 & 0x1c000000 == 0x8000000，直接
+    set 这个值就能命中）。两条任一缺席（sing-box 没跑 / 无 auto_route /
+    未知实现）返回 None，由调用方走兜底——宁可用探测值也不要猜。
+    """
+    inp = out = None
+    for line in (text or "").splitlines():
+        m = re.match(r"^9000:.*\bfwmark\s+(0x[0-9a-fA-F]+)", line)
+        if m and "goto 9002" in line:
+            out = _pad_mark(m.group(1))
+            continue
+        m = re.match(r"^9001:.*\bfwmark\s+(0x[0-9a-fA-F]+)", line)
+        if m and " lookup " in line:
+            inp = _pad_mark(m.group(1))
+    if inp and out:
+        return (inp, out)
+    return None
+
+
+def _singbox_version_tuple():
+    """`sing-box version` 首行 → (1, 14, 6)；取不到返回 None。"""
+    try:
+        p = subprocess.run(["sing-box", "version"], capture_output=True,
+                           text=True, timeout=10)
+        m = re.search(r"version\s+(\d+)\.(\d+)\.(\d+)", (p.stdout or ""))
+        return tuple(int(x) for x in m.groups()) if m else None
+    except Exception:
+        return None
+
+
+def detect_singbox_marks():
+    """探测 sing-box 当前生效的 (InputMark, OutputMark)。三层兜底见常量区注释。"""
+    global _MARKS_CACHE
+    if _MARKS_CACHE:
+        return _MARKS_CACHE
+    try:
+        p = subprocess.run(["ip", "rule", "show"], capture_output=True,
+                           text=True, timeout=10)
+        got = parse_marks_from_iprules(p.stdout or "")
+    except Exception:
+        got = None
+    if not got:
+        ver = _singbox_version_tuple()
+        if ver and ver >= (1, 14, 5):
+            got = MARKS_HIGH
+        elif ver:
+            got = MARKS_LEGACY
+        else:
+            got = MARKS_HIGH
+    _MARKS_CACHE = got
+    return got
 
 ERR = {"ok": False, "code": "NETGEN", "message": "", "hint": ""}
 
@@ -448,24 +540,31 @@ def gen_dnsmasq(cfg):
     return "\n".join(lines) + "\n"
 
 
-def flow_chain_lines():
+def flow_chain_lines(marks=None):
     """调试模式的 flow 链（v0.1.119）。只在 debug.flow 为真时进产物。
 
     单独提成函数是为了让 `priv/flowops.py` 在开关时**生成同一份文本**——
     两份实现迟早漂移（LAN→WAN 事故的教训），而这条链的判据错一个字节
     就会把「直连」记成「走代理」。
 
+    marks=(InputMark, OutputMark) 是 sing-box auto_redirect 的内部 mark
+    （随 sing-box 版本漂移，见 detect_singbox_marks）；None = 运行时探测。
+    tests 传显式值以保持产物确定性。
+
     为什么放在 dstnat + 10：这个链必须**晚于所有决策点**才能读到结论。
     实测各链优先级（真机 nft list 输出）：
       dert_dns             dstnat - 2   按 MAC 把 53 分给 sing-box 或 dnsmasq
-      sing-box 预匹配       dstnat - 1   mark 0x2024 / 0x2023 透传
+      sing-box 预匹配       dstnat - 1   OutputMark / InputMark 透传
       sing-box TCP 重定向   dstnat + 2   TCP → 127.0.0.1:<auto_redirect 端口>
-      sing-box UDP/ICMP     dstnat + 3   白名单 mark 0x2023，其余 mark 0x2024
+      sing-box UDP/ICMP     dstnat + 3   白名单打 InputMark，其余打 OutputMark
     到 dstnat + 10 时，包上已经带着「走了哪条路」的全部证据。
 
     端口不写死：auto_redirect 的端口每次启动都会变（真机实测 45217 → 39883），
     判据只能用「被 DNAT 到回环」，不能用端口号。
     """
+    if marks is None:
+        marks = detect_singbox_marks()
+    in_mark, _out_mark = marks
     def _flow(path, match):
         # 两条规则一组：**log 不终止匹配**，必须紧跟一条同条件的 return。
         # 真机实测：只写 log 时同一条包会被记 4 次（dns-sb / singbox / tun / direct
@@ -508,14 +607,18 @@ def flow_chain_lines():
     lines += _flow("dns-sb", "meta l4proto { tcp, udp } th dport 5353 fib daddr type local")
     lines += _flow("dns", "meta l4proto { tcp, udp } th dport 53 fib daddr type local")
     lines += _flow("singbox", "ct status dnat fib daddr type local")
-    lines += _flow("tun", "meta mark 0x00002023")
-    # 兜底：非白名单（无 mark）与非白名单 UDP/ICMP（mark 0x2024）都落这里
+    lines += _flow("tun", "meta mark %s" % in_mark)
+    # 兜底：非白名单（无 mark）与非白名单 UDP/ICMP（OutputMark=直连放行）都落这里
     lines += _flow("direct", "meta l4proto { tcp, udp, icmp, ipv6-icmp }")
     lines += ["  }", ""]
     return lines
 
 
-def gen_nft(cfg):
+def gen_nft(cfg, marks=None):
+    # sing-box mark 方案（v0.1.144）：None = 运行时探测（真机），tests 传显式值。
+    if marks is None:
+        marks = detect_singbox_marks()
+    _in_mark, out_mark = marks
     # PPPoE 模式下三层流量在 ppp0 上；但物理口也必须纳入防火墙（input 过滤 + hairpin），
     # 否则其 link-local 地址会暴露面板 80 端口（审计 B-05）
     if cfg["wan"]["mode"] == "pppoe":
@@ -614,14 +717,17 @@ def gen_nft(cfg):
         "  }",
         "",
         "  # dnsmasq 的上游 DNS 查询必须绕过 sing-box 的 auto_redirect。",
-        "  # 原因：sing-box 的 output 链末尾会给「未被识别的本机出站流量」打 0x2023，",
+        "  # 原因：sing-box 的 output 链末尾会给「未被识别的本机出站流量」打 InputMark，",
         "  # 再经 ip rule 9001 送进 tun0，被 hijack-dns 拦截后返回 fakeip —— 非白名单",
         "  # 设备拿到假地址就断了（真机 2026-11-11 复现，dnsmasq 日志显示它以为在问运营商）。",
         "  # dns_mode: disabled 只关掉 dport 53 的 dnat，管不到这条 mark + 路由链路。",
         "  #",
-        "  # 标记借用 sing-box 自己的 0x2024（语义=「本进程发出的流量，走 main 表」）：",
+        "  # 标记借用 sing-box 自己的 OutputMark（语义=「本进程发出的流量，走 main 表」）：",
         "  # 它是唯一在 output / output_prematch / prerouting 各链都无条件 return 的值，",
-        "  # 也是 ip rule 9000 唯一放行到 main 表的值。升级 sing-box 大版本时需复核该含义。",
+        "  # 也是 ip rule 9000 唯一放行到 main 表的值。**这个值随 sing-box 版本漂移**",
+        "  # （≤1.14.4=0x2024，≥1.14.5=0x08000000，sing-tun cbdec1b），写死任何一套，",
+        "  # 另一套上就是全网 DNS fakeip 化（真机 2026-11-29 实录）——由",
+        "  # detect_singbox_marks 运行时探测，netgen 每次生成都取当前真值。",
         "  #",
         "  # **对 TCP 是功能必需**（2026-11-27 实测）：本机 TCP 53 经 tun 会被 hijack-dns",
         "  # 接管并返回 fakeip（dig +tcp @223.5.5.5 → 198.19.0.3）。dnsmasq 在客户端用 TCP、",
@@ -631,7 +737,7 @@ def gen_nft(cfg):
         "  # 就是唯一的保护。**别因为「UDP 不 hijack」就把它删掉。**",
         "  chain dns_bypass {",
         "    type filter hook output priority mangle - 5; policy accept;",
-        "    meta l4proto { tcp, udp } th dport 53 counter meta mark set 0x00002024",
+        "    meta l4proto { tcp, udp } th dport 53 counter meta mark set %s" % out_mark,
         "  }",
         "",
     ]
@@ -640,9 +746,9 @@ def gen_nft(cfg):
     # 为什么放在 dstnat + 10：这个链必须**晚于所有决策点**才能读到结论。
     # 实测各链优先级（真机 nft list 输出）：
     #   dert_dns            dstnat - 2   按 MAC 把 53 分给 sing-box 或 dnsmasq
-    #   sing-box 预匹配      dstnat - 1   mark 0x2024 / 0x2023 透传
+    #   sing-box 预匹配      dstnat - 1   OutputMark / InputMark 透传
     #   sing-box TCP 重定向  dstnat + 2   TCP → 127.0.0.1:<auto_redirect 端口>
-    #   sing-box UDP/ICMP    dstnat + 3   白名单 mark 0x2023，其余 mark 0x2024
+    #   sing-box UDP/ICMP    dstnat + 3   白名单打 InputMark，其余打 OutputMark
     # 所以到 dstnat + 10 时，包上已经带着「走了哪条路」的全部证据。
     #
     # 端口不写死：auto_redirect 的端口每次启动都会变（真机实测 45217 → 39883），
@@ -650,7 +756,7 @@ def gen_nft(cfg):
     #
     # 默认关闭，关闭时这条链根本不存在 —— 产物与 v0.1.118 逐字一致。
     if (cfg.get("debug") or {}).get("flow"):
-        lines += flow_chain_lines()
+        lines += flow_chain_lines(marks)
 
     # 局域网 DNS 劫持（v0.1.140，审计 §3）：非白名单设备手动把 DNS 设成 8.8.8.8
     # 也要经过 dnsmasq，而不是直连出去。放在 dert_base（而不是 dert_dns）是因为
@@ -906,6 +1012,18 @@ def main():
         mode = "stage"
         stage = sys.argv[sys.argv.index("--stage") + 1]
 
+    # sing-box mark 方案（v0.1.144）：缺省 auto=运行时探测（真机正确、干净环境
+    # 落到新方案兜底）；tests / 手动复查可显式 legacy|high 固定产物。
+    marks = None
+    if "--singbox-marks" in sys.argv:
+        v = sys.argv[sys.argv.index("--singbox-marks") + 1]
+        if v == "legacy":
+            marks = MARKS_LEGACY
+        elif v == "high":
+            marks = MARKS_HIGH
+        elif v != "auto":
+            fail("NETGEN", f"未知的 --singbox-marks 值 {v!r}", "可用：auto | legacy | high")
+
     password = secrets.get("pppoe_password", "")
     # P3-10 收敛侧：密码在 secrets 里、validate 摸不到——存量坏密码在这里拦截，
     # 否则 gen_chap 把 chap-secrets 拆断成多行，拨号永久失败且难排查。
@@ -921,7 +1039,7 @@ def main():
     for rel, body in gen_port_networks(cfg):
         files.append((rel, 0o644, body))
     files.append(("etc/dnsmasq.d/dert.conf", 0o644, gen_dnsmasq(cfg)))
-    files.append(("etc/nftables.d/dert-base.nft", 0o644, gen_nft(cfg)))
+    files.append(("etc/nftables.d/dert-base.nft", 0o644, gen_nft(cfg, marks)))
     if cfg["wan"]["mode"] == "pppoe":
         files.append(("etc/ppp/peers/dert", 0o644, gen_pppd(cfg, password)))
         files.append(("etc/ppp/chap-secrets", 0o600, gen_chap(cfg, password)))

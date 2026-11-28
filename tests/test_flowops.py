@@ -62,6 +62,18 @@ class TestFlowChainArtifact(unittest.TestCase):
         for p in ("dns-sb", "dns", "singbox", "tun", "direct"):
             self.assertIn('log prefix "dertflow %s "' % p, body)
 
+    def test_tun_mark_follows_singbox_scheme(self):
+        """tun 分类打的是 sing-box 的 InputMark——值随版本漂移
+        （≤1.14.4=0x2023 / ≥1.14.5=0x04000000，sing-tun cbdec1b），
+        两套都必须能生成，且默认（干净环境探测兜底）落到新方案。"""
+        cfg = json.loads(json.dumps(self.cfg))
+        cfg["debug"] = {"flow": True}
+        b_legacy = self.ng.gen_nft(cfg, marks=self.ng.MARKS_LEGACY)
+        self.assertIn("meta mark 0x00002023", b_legacy)
+        b_high = self.ng.gen_nft(cfg, marks=self.ng.MARKS_HIGH)
+        self.assertIn("meta mark 0x04000000", b_high)
+        self.assertIn("meta mark 0x04000000", self.body(True))
+
     def test_singbox_uses_dnat_not_loopback(self):
         """真机对照实验（60 秒）：redirect 之后 `ip daddr 127.0.0.0/8` 命中 0 次，
         `ct status dnat` 命中 45 次——redirect 是把目的改到入接口的本机地址，
@@ -298,8 +310,10 @@ class TestFlowLogParse(FlowCase):
 class TestSingboxJoin(FlowCase):
     """singbox 路径的真实目标：内核日志里是重定向目标，得靠 sing-box 日志补。
 
-    两边共享连接 ID，用 (源IP, 源端口) 对齐。这里钉三个点：
-    ① 能对上；② IPv6 两种写法能对上；③ 对不上时不能瞎填。
+    两边共享连接 ID，用 (源IP, 源端口) 对齐。这里钉四个点：
+    ① 能对上；② IPv6 两种写法能对上；③ 对不上时不能瞎填；
+    ④ 只有 inbound 没有 outbound 的连接（1.14.6 起的「直连释放」）退一级用
+    `inbound connection to` 补原始目的，否则 real_dst 永远是空。
     """
 
     SB = (
@@ -355,6 +369,24 @@ class TestSingboxJoin(FlowCase):
     def test_map_ignores_unpaired(self):
         only_in = "[1 0ms] inbound/tun[tun-in]: inbound redirect connection from 10.0.0.2:111\n"
         self.assertEqual(self.f.singbox_map(only_in), {})
+
+    def test_map_falls_back_to_inbound_dst(self):
+        """1.14.6 起一部分连接被 sing-box「直连释放」，日志里只有 inbound 行
+        没有 outbound 行——退一级用 `inbound connection to`（redirect 恢复出的
+        原始目的），没有这级兜底 real_dst 永远是空（真机 2026-11-29 实测）。"""
+        sb = ("+0800 2026-11-29 00:10:49 INFO [101 0ms] inbound/tun[tun-in]: "
+              "inbound redirect connection from 192.168.10.142:65104\n"
+              "+0800 2026-11-29 00:10:49 INFO [101 0ms] inbound/tun[tun-in]: "
+              "inbound connection to 120.232.234.33:443\n")
+        m = self.f.singbox_map(sb)
+        self.assertEqual(m[("192.168.10.142", "65104")],
+                         ("120.232.234.33:443", ""))
+        # outbound 仍然优先于 inbound 兜底（outbound 带分流语义的域名）
+        sb2 = ("[102 0ms] inbound/tun[tun-in]: inbound redirect connection from 10.0.0.2:222\n"
+               "[102 1ms] inbound/tun[tun-in]: inbound connection to 1.2.3.4:443\n"
+               "[102 2ms] outbound/direct[Direct]: outbound connection to example.cn:80\n")
+        self.assertEqual(self.f.singbox_map(sb2)[("10.0.0.2", "222")],
+                         ("example.cn:80", "Direct"))
 
     def test_show_fills_real_dst(self):
         self.f.device_map = lambda: {}

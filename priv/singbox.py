@@ -172,7 +172,20 @@ def act_ctl(act):
     if act not in ("start", "stop", "restart"):
         P.die("USAGE", "singbox-ops ctl 需要 start|stop|restart")
     P.run(["systemctl", act, "sing-box.service"])
-    P.ok_out(message=f"sing-box {act} 完成")
+    note = ""
+    if act == "restart":
+        # sing-box 的 auto_redirect mark 方案是二进制内部值（≤1.14.4=0x2023/0x2024，
+        # ≥1.14.5=0x04000000/0x08000000，sing-tun cbdec1b），重启即随新二进制切换，
+        # 而盘上 dert-base.nft 还是按旧 mark 生成的——不重生成，dns_bypass 的标记
+        # 就借不到新 ip rule 9000，dnsmasq 上游查询落进 tun0 被 hijack 成 fakeip，
+        # 全网外网域名断网到下一次 6h 收敛（真机 2026-11-29 实录）。走 dert-priv 的
+        # 收敛入口（自带锁）：无漂移是纯确认，有漂移只重载 nft，不会碰 pppoe。
+        r = P.run([os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "dert-priv"), "apply-all", "--convergent"],
+                  timeout=180)
+        if r is None or r.returncode != 0:
+            note = "（收敛失败，nft 仍是旧 mark 方案，等下次收敛或手动保存一次配置）"
+    P.ok_out(message=f"sing-box {act} 完成{note}")
 
 
 def act_autostart(on):

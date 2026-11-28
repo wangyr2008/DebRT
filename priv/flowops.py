@@ -15,7 +15,8 @@ nft 在 `dstnat + 10` 打点（见 netgen.flow_chain_lines 的注释），此时
     dns-sb   DNS 被 DNAT 到 sing-box:5353（白名单设备）
     dns      DNS 被 DNAT 到 dnsmasq:53（其余设备）
     singbox  TCP 被重定向到回环（进 sing-box，再按域名分流）
-    tun      UDP/ICMP 打上 0x2023（进 tun）
+    tun      UDP/ICMP 打上 sing-box 的 InputMark（进 tun；值随版本漂移，
+             ≤1.14.4=0x2023 / ≥1.14.5=0x04000000，见 netgen.detect_singbox_marks）
     direct   其余（非白名单，或白名单但命中 geoip-cn bypass）
 
 ## 为什么不用 sing-box 的日志
@@ -354,8 +355,14 @@ def read_singbox(minutes, since=None, until=None):
 
 
 def singbox_map(text):
-    """从 sing-box 日志建 {(源IP, 源端口): (真实目标, 出站节点)}。"""
-    id_src, out = {}, {}
+    """从 sing-box 日志建 {(源IP, 源端口): (真实目标, 出站节点)}。
+
+    real_dst 两级来源：outbound 行的域名/地址优先（带分流语义）；但 1.14.6 起
+    一部分被 sing-box「直连释放」的连接**只有 inbound 行没有 outbound 行**，
+    退一级用 `inbound connection to`（redirect 恢复出的**原始目的**）——没有
+    这级兜底，这类连接的 real_dst 永远是空（真机 2026-11-29 实测）。
+    """
+    id_src, id_dst, out = {}, {}, {}
     for line in RE_ANSI.sub("", text or "").splitlines():
         m = RE_CID.search(line)
         if not m:
@@ -363,14 +370,20 @@ def singbox_map(text):
         cid = m.group(1)
         if "inbound" in line and " connection from " in line:
             id_src[cid] = _split_hostport(line.rsplit(" connection from ", 1)[-1])
+        elif "inbound" in line and " connection to " in line:
+            id_dst[cid] = line.rsplit(" connection to ", 1)[-1].strip()
         else:
             mo = RE_OUTBOUND.search(line)
             if mo:
                 out[cid] = (mo.group(3), mo.group(2))
     res = {}
     for cid, src in id_src.items():
-        if cid in out and src[0]:
+        if not src[0]:
+            continue
+        if cid in out:
             res[(_norm_ip(src[0]), src[1])] = out[cid]
+        elif cid in id_dst:
+            res[(_norm_ip(src[0]), src[1])] = (id_dst[cid], "")
     return res
 
 

@@ -8,7 +8,7 @@
 | 资源 | sing-box（你的配置占用） | DebRT 底座占用 |
 |---|---|---|
 | nftables 表 | `sing-box`（tun `auto_redirect` 自动生成） | 仅 `inet dert_base` |
-| fwmark / 路由表 | mark `0x2023`、表 `2022`（tun `auto_route`） | 不用任何 fwmark，不添加 ip rule |
+| fwmark / 路由表 | mark 随版本漂移（≤1.14.4：`0x2023`/`0x2024`；≥1.14.5：`0x04000000`/`0x08000000`，sing-tun cbdec1b）、表 `2022`（tun `auto_route`） | 借用 sing-box 的 OutputMark 标记本机 DNS 绕过 tun（`dns_bypass` 链），运行时经 `netgen.detect_singbox_marks` 探测，不添加自己的 ip rule |
 | tun 网段 | `172.19.0.1/30`、`fdfe:dcba:9876::/126` | LAN 默认 `192.168.10.0/24` |
 | fakeip 网段 | `198.19.0.0/16`、`fc00::/18` | 不使用（LAN 配置若与之重叠会被拒绝保存） |
 | NAT6 ULA | — | `fda1:9e3a:8b7f::/48`（固定默认，避开 fdfe:dcba） |

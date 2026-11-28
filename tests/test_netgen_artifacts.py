@@ -210,10 +210,34 @@ class TestNftBase(unittest.TestCase):
         self.assertIn("chain wan_in", self.body)
         self.assertIn("drop", self.body)
 
-    def test_dns_bypass_marks_2024(self):
-        # dnsmasq 的上游查询必须打 0x2024 绕过 sing-box，否则被 hijack 成 fakeip
+    def test_dns_bypass_marks_default_is_high(self):
+        # dnsmasq 的上游查询必须打 sing-box 的 OutputMark 借 ip rule 9000 走
+        # main 表，否则被 hijack 成 fakeip。默认（干净环境探测兜底）= 新方案
+        # （≥1.14.5：sing-tun cbdec1b 把 mark 挪到高位）。
         self.assertIn("chain dns_bypass", self.body)
-        self.assertIn("0x00002024", self.body)
+        self.assertIn("meta mark set 0x08000000", self.body)
+
+    def test_dns_bypass_marks_legacy_explicit(self):
+        # ≤1.14.4 的旧 OutputMark：显式传 legacy 时产物打旧值——两套 sing-box 都要能用
+        body = self.ng.gen_nft(support.pppoe_config(), marks=self.ng.MARKS_LEGACY)
+        self.assertIn("meta mark set 0x00002024", body)
+
+    def test_parse_marks_from_iprules(self):
+        # 运行中 sing-box 的绝对真值就在 auto_route 的 ip rule 里（两套方案同构）
+        new_rules = ("9000:\tfrom all fwmark 0x8000000/0x1c000000 goto 9002\n"
+                     "9001:\tfrom all fwmark 0x4000000 lookup 2022\n")
+        self.assertEqual(self.ng.parse_marks_from_iprules(new_rules),
+                         ("0x04000000", "0x08000000"))
+        legacy_rules = ("9000:\tfrom all fwmark 0x2024 goto 9002\n"
+                        "9001:\tfrom all fwmark 0x2023 lookup 2022\n")
+        self.assertEqual(self.ng.parse_marks_from_iprules(legacy_rules),
+                         ("0x00002023", "0x00002024"))
+        # 无 sing-box 规则（没跑/没装 auto_route）→ None，调用方走兜底而不是猜
+        self.assertIsNone(
+            self.ng.parse_marks_from_iprules("32766:\tfrom all lookup main\n"))
+        # 伪装行：有 9000 编号但不是 goto 9002 也不算
+        self.assertIsNone(
+            self.ng.parse_marks_from_iprules("9000:\tfrom all fwmark 0x1 lookup 1\n"))
 
     def test_dns_hijack_default_on(self):
         """dns_hijack 缺省时，dstnat 链开头有局域网 DNS 劫持（审计 §3）。

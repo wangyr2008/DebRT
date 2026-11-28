@@ -7,6 +7,51 @@
 
 ## [Unreleased]
 
+## [0.1.144] - 2026-11-29
+
+> sing-box 1.14.5 起 auto_redirect 的内部 mark 整体挪到高位，DebRT 两处「借用」
+> 写死了旧值——真机升 1.14.6 后全网 DNS 被 hijack 成 fakeip。本版把 mark 改为
+> 运行时探测，两代 sing-box 都能用。
+
+### Fixed
+
+- **sing-box mark 方案漂移适配**：sing-tun `cbdec1b`（"Fix auto-redirect marks
+  clashing with other programs"）把 auto_redirect 的 mark 常量从
+  `0x2023/0x2024/0x2025` 挪到高位 `0x04000000/0x08000000/0x10000000`（边界 =
+  sing-box **1.14.5**；go.mod 实证 1.14.4 依赖 040db71fcd33=旧值，1.14.5/1.14.6
+  依赖 adc31e26d330=新值）。DebRT 两处借用随之失效：① `dns_bypass` 打的
+  `0x2024` 不再被新 ip rule 9000 放行 → dnsmasq 的上游查询落进 tun0 被
+  hijack-dns 改写 → **全网（含非白名单设备）外网域名 DNS 全部 fakeip 化**
+  （真机实证：`dig google.com @192.168.10.1` 昨=真实 `2404:6800:…`、
+  今=`fc00::90`；国内域名走 ali 不受影响，所以只坏一半、极难察觉）；② flowlog
+  的 "tun" 分类判据永不命中，调试模式 `real_dst/node` join 全空。修复：
+  新增 `netgen.detect_singbox_marks()` 三层探测——活 ip rule（运行中 sing-box
+  的绝对真值）→ `sing-box version` ≥1.14.5 判代 → 默认新方案；`gen_nft` /
+  `flow_chain_lines` 接受 marks 参数，CLI 加 `--singbox-marks auto|legacy|high`
+  供测试与复查固定；tests 对两套方案的产物都有断言。**值是 sing-tun 编译期
+  常量且 `AutoRedirectOptions` 无配置项**——不能用配置把旧值写回去，适配只能
+  在 DebRT 侧做；探测在每次生成时进行，用户升级/降级 sing-box 后下一次收敛
+  自动跟随。
+
+- **面板「重启 sing-box」后立即收敛**（同一根因的收尾）：mark 方案随二进制
+  重启即刻切换，而盘上 dert-base.nft 还是旧 mark——不重生成，DNS 断网会持续
+  到下一次 6h 收敛。`singbox-ops ctl restart` 现在重启成功后走
+  `dert-priv apply-all --convergent`（自带锁；无漂移是纯确认，有漂移只重载
+  nft，不碰 pppoe/networkd）。面板「升级内核」路径本就有升级后内联收敛，不受影响。
+
+- **调试模式 real_dst 补「直连释放」兜底**：1.14.6 起一部分被 sing-box 直连
+  释放的连接只有 inbound 行没有 outbound 行，`singbox_map` 退一级用
+  `inbound connection to`（redirect 恢复出的原始目的）补 real_dst——没有这级
+  兜底，这类连接的 real_dst 永远是空（真机 2026-11-29 实测）。
+
+### 说明
+
+- 兼容矩阵：sing-box ≤1.14.4 与 ≥1.14.5 均可用，两边互升互降都无需动对方；
+  探测失败（sing-box 未安装等）兜底新方案，产物仍合法。
+- 守卫 P3-19 第二条断言改为版本无关（探测函数存在 + `meta mark set %s` 动态
+  构造），字符串断言 133 条持平，棘轮未动。
+- 全量测试 480 用例 + 守卫 181 条 + 棘轮 133 全绿。
+
 ## [0.1.143] - 2026-11-27
 
 > `dns-split-prepare` 的 `chmod` 也改走 fd，堵住同一类 TOCTOU。
