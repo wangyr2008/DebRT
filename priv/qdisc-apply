@@ -41,6 +41,39 @@ for d in $CLEAN_DEVS; do
   tc qdisc del dev "$d" ingress 2>/dev/null || true
 done
 
+# ---- RPS/RFS + ring buffer（v0.1.145 性能基线，真机 J4205 实测后收编）----
+# PPPoE 帧（EtherType 0x8864）绕过 I211 的硬件 RSS，收包全部落在单队列单核；
+# softnet_stat 实证有 time_squeeze 与 backlog 溢出丢包。用 RPS 分散软中断：
+# 掩码按 nproc 现算（全核，含 IRQ 核——本核处理不产生 IPI，无害）；
+# rps_sock_flow_entries 在 70-dert.conf（RFS 全局表项，与队列配额 8192 配对）。
+# ring buffer 驱动默认 256 太浅（rx_no_buffer 实证 7465+3806），拉到 1024，
+# 上限由驱动决定取 min(1024, max)；只动物理口（ppp0/ifb0 是虚拟的）。
+# 放在本脚本而不是独立单元：这里的调用时机（apply/收敛/dispatcher/ip-up）
+# 恰好覆盖开机、拨号、换口的全部场景，且幂等——重设一遍无副作用。
+# 注意必须在 ENABLED 早退**之前**：这些是性能基线，不随 QoS 开关消失。
+CORES=$(nproc)
+if [ "$CORES" -gt 1 ]; then
+  MASK=$(printf '%x' $(( (1 << CORES) - 1 )))
+  [ -f /proc/sys/net/core/rps_sock_flow_entries ] && echo 32768 > /proc/sys/net/core/rps_sock_flow_entries
+  RPS_DEVS="$WAN_DEV ifb0 $(python3 -c 'import json;c=json.load(open("/etc/dert/config.json"));print(" ".join(p["name"] for p in c.get("ports",[]) if p.get("lan")))' 2>/dev/null)"
+  for d in $RPS_DEVS; do
+    [ -e "/sys/class/net/$d/queues/rx-0" ] || continue
+    for q in /sys/class/net/"$d"/queues/rx-*; do
+      echo "$MASK" > "$q/rps_cpus" 2>/dev/null || true
+      echo 8192 > "$q/rps_flow_cnt" 2>/dev/null || true
+    done
+  done
+fi
+command -v ethtool >/dev/null 2>&1 && {
+  ALL_PORTS="$(python3 -c 'import json;c=json.load(open("/etc/dert/config.json"));print(" ".join(p["name"] for p in c.get("ports",[])))' 2>/dev/null)"
+  for d in $ALL_PORTS; do
+    MAX=$(ethtool -g "$d" 2>/dev/null | awk '/^Pre-set maximums:/{f=1;next} f&&/^RX:/{print $2; exit}')
+    case "$MAX" in ''|*[!0-9]*) continue;; esac
+    TGT=$(( MAX < 1024 ? MAX : 1024 ))
+    ethtool -G "$d" rx "$TGT" tx "$TGT" 2>/dev/null || true
+  done
+}
+
 if [ "$ENABLED" != "on" ] || [ -z "$WAN_DEV" ]; then
   # 关闭/无 WAN：清扫即完成，恢复默认 fq_codel 由内核自动接管
   exit 0
@@ -48,18 +81,23 @@ fi
 
 ip link show "$WAN_DEV" >/dev/null 2>&1 || exit 0   # ppp0 未拨上时跳过，等钩子再调
 
-# 两个参数：
+# 三个参数：
 #   nat        路由器做 masquerade，cake 必须靠 conntrack 还原出内网主机，
 #              否则整条 LAN 被当成一台机器——单台设备下载就能吃掉全部带宽，
 #              其它设备再公平排队也没用（真机 2026-11-13 实测 tc 显示 nonat）。
-#   overhead 8 PPPoE 每包多 8 字节（6 字节 PPPoE 头 + 2 字节 PPP 协议），
-#              不加上这部分，整形速率会系统性偏高约 0.5%，延迟控制也跟着偏。
-# 两者都是"可选但应该开"的参数：先带 nat 试，失败就退回不带 nat 的写法——
+#   overhead 26 PPPoE 每包在内核可见的部分是 8 字节（6 PPPoE + 2 PPP），但线上
+#              还有以太网帧头 14 + FCS 4 是内核不知道的（v0.1.145 起从 8 修到 26；
+#              真机 2026-11-29 tcpdump enp4s0 实证无 VLAN tag，带 VLAN 再 +4=30）。
+#              overhead 估大只略压峰值（~2-3%），估小则延迟控制失真——宁大勿小。
+#   ack-filter 上行 38M / 下行 340M（≈1:9）的非对称链路上，下载打满时回传 ACK 要
+#              占 6-10M 上行；合并冗余 ACK 保护上行吞吐与延迟。只加在 egress 侧
+#              （ifb0 ingress 是下行数据方向，滤 ACK 无意义）。
+# 三者都是"可选但应该开"的参数：先带 nat 试，失败就退回不带 nat 的写法——
 # 绝不能因为一个可选参数让整条整形没建起来（那等于 QoS 静默失效）。
-if [ "$WAN_DEV" = "ppp0" ]; then OH="overhead 8"; else OH=""; fi
+if [ "$WAN_DEV" = "ppp0" ]; then OH="overhead 26"; else OH=""; fi
 
 # shellcheck disable=SC2086  # $OH 需要按空格拆成两个词
-tc qdisc replace dev "$WAN_DEV" root cake bandwidth "${UP}mbit" besteffort nat $OH 2>/dev/null \
+tc qdisc replace dev "$WAN_DEV" root cake bandwidth "${UP}mbit" besteffort nat ack-filter $OH 2>/dev/null \
   || tc qdisc replace dev "$WAN_DEV" root cake bandwidth "${UP}mbit" besteffort $OH 2>/dev/null || true
 # 入向：把 WAN 收到的包镜像到 ifb0，在 ifb0 上做 ingress cake（上方清扫已删，这里重建）
 # 不先删：已存在时 add 会失败，退回 replace（同样达到"确保存在"的目的）

@@ -7,6 +7,51 @@
 
 ## [Unreleased]
 
+## [0.1.145] - 2026-11-30
+
+> 性能基线收编进 DebRT（sysctl / RPS/RFS / ring buffer / cake overhead+ack-filter），
+> 以及 0.1.144 之后三条排查教训的落档。此前以手工文件存在的调优在重装/恢复出厂/
+> 换机后会丢失且游离在收敛体系之外——收编后随 install/升级/收敛自动生效。
+
+### Added
+
+- **性能基线收编**（真机 J4205 审计，审计报告 2026-11-29）：
+  - `network/sysctl/70-dert.conf` 新增：fq + BBR（只影响**本机发起**的 TCP：
+    sing-box 隧道/Tailscale/升级下载；LAN 转发不经本机 TCP 栈；内核缺 bbr 模块时
+    该键 journal 报错、其余键照常生效）、TCP 缓冲 4M、`tcp_mtu_probing=1`、
+    `netdev_budget=600`、`netdev_max_backlog=4096`、`rps_sock_flow_entries=32768`。
+  - `priv/qdisc-apply` 新增 RPS/RFS 块与 ring buffer 调整：PPPoE 帧
+    （EtherType 0x8864）绕过 I211 硬件 RSS，收包全在单队列单核（softnet_stat 有
+    time_squeeze 与 backlog 溢出丢包实证）；RPS 掩码按 nproc 现算覆盖
+    WAN/ifb0/LAN 口，ring 取 min(1024, 驱动上限)。块放在 ENABLED 早退**之前**
+    ——性能基线不随 QoS 开关消失。
+- **CONTRIBUTING 加 DNS 排查守则**：路由器上 `sudo dig @127.0.0.1` 会被 `dert_dns`
+  的 out 链重定向到 sing-box（root uid≠986 不豁免），国外域名拿到 fakeip——测
+  dnsmasq 用 `@192.168.10.1` 或 `sudo -u \#986`。（真机 2026-11-29 排查实录：这条
+  artifact 曾同时骗过排查的两侧——"假 IP 每次同值重现"被误读成缓存回放。）
+
+### Fixed
+
+- **cake overhead 8 → 26 + 开启 ack-filter**（`qdisc-apply`）：PPPoE 在内核可见
+  部分只有 8B（6 PPPoE + 2 PPP），线上的 ETH 14 + FCS 4 是内核不知道的——真机
+  tcpdump enp4s0 实证无 VLAN（带 VLAN 再 +4=30，届时改此值）。overhead 估大只略
+  压峰值 ~2-3%，估小则延迟控制失真，宁大勿小。ack-filter 服务于 1:9 非对称比
+  （38M 上行在下载打满时被 ACK 吃掉 6-10M），只加在 ppp0 egress 侧。
+- **（0.1.144 补漏收编）dnsmasq `servers-file` 不支持 `#` 注释**：注释行整行解析
+  失败 → 零上游 → 不发任何上游查询 + `use-stale-cache` 回放中毒期缓存。`70-dert-dns`
+  生成器已去注释，P3-17 守卫防止回归。
+
+### 说明
+
+- **升级后请删除三个手工文件避免双头管理**（2026-11-29 临时调优的遗留）：
+  `/etc/sysctl.d/95-net-tune.conf`、`/usr/local/sbin/nic-tune.sh`、
+  `/etc/systemd/system/nic-tune.service`——DebRT 的 70-dert.conf + qdisc-apply 已
+  覆盖同等基线，且 RPS 掩码按各自机器 nproc 现算。
+- cake overhead 调大后测速峰值可能略降 2-3%（精度换延迟准确性）；bufferbloat 与
+  突发丢包（softnet/rx_no_buffer）应改善。
+- 0.1.144 的 tag 不包含其发布后的两笔修正（b263770 upstream.conf / 21346e4 撤回），
+  本版把它们正式收进发布包；升级到 0.1.145 即完全对齐 main。
+
 ## [0.1.144] - 2026-11-29
 
 > sing-box 1.14.5 起 auto_redirect 的内部 mark 整体挪到高位，DebRT 两处「借用」

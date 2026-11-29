@@ -112,6 +112,19 @@ ip netns exec t1 dig +short github.com @192.168.10.1
 ip netns del t1 && ip link del t1h                   # 用完清理
 ```
 
+**路由器上排查 DNS，别用 `dig @127.0.0.1`**：`dert_dns` 的 `out` 链会把 **root（uid≠986）**
+发往 `127.0.0.1:53` 的查询重定向到 sing-box :5353（"本机 DNS 走 sing-box"设计，见
+COEXISTENCE.md）——国外域名拿到的是 fakeip，你会误判成 dnsmasq 被劫持。测 dnsmasq 用
+`@192.168.10.1`，或确要打回环就用 dnsmasq 自己的身份：
+
+```sh
+sudo -u '#986' dig +short test-ipv6.com @127.0.0.1   # skuid 986 命中 return → 真 dnsmasq
+sudo dig +short test-ipv6.com @127.0.0.1             # ← 这是 sing-box 的应答，不是 dnsmasq 的
+```
+
+上游是否真的出网用 tcpdump 验证（`tcpdump -i ppp0 -n port 53`），counter 涨不涨说明不了
+"有没有查询"——只说明"发了多少"。
+
 ## 日志约定
 
 所有事件日志统一成**一行一个 key=value**，前缀固定：
