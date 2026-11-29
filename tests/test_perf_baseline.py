@@ -76,6 +76,11 @@ class TestQdiscApplyBaseline(unittest.TestCase):
         self.assertIn("(1 << CORES) - 1", self.src)
         self.assertNotIn("RPS_MASK=", self.src)  # 旧的手工单元写法不许回来
 
+    def test_rps_covers_wan_physical_port(self):
+        # pppoe 模式下 WAN_DEV=ppp0 是虚拟口，单队列瓶颈在 WAN 物理口——
+        # 设备列表若按 lan 过滤会把物理 WAN 口漏掉（真机 2026-11-30 实录）
+        self.assertNotIn('if p.get("lan")', self.src)
+
     def test_ring_takes_min_of_driver_max(self):
         # 驱动上限各网卡不同，写死 1024 会在小上限驱动上报错
         self.assertIn("TGT=$(( MAX < 1024 ? MAX : 1024 ))", self.src)

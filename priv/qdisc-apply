@@ -55,7 +55,10 @@ CORES=$(nproc)
 if [ "$CORES" -gt 1 ]; then
   MASK=$(printf '%x' $(( (1 << CORES) - 1 )))
   [ -f /proc/sys/net/core/rps_sock_flow_entries ] && echo 32768 > /proc/sys/net/core/rps_sock_flow_entries
-  RPS_DEVS="$WAN_DEV ifb0 $(python3 -c 'import json;c=json.load(open("/etc/dert/config.json"));print(" ".join(p["name"] for p in c.get("ports",[]) if p.get("lan")))' 2>/dev/null)"
+  # 全部配置网口都要在内：RPS 只看「收包在哪个队列」，而单队列瓶颈口恰恰是
+  # WAN 物理口（pppoe 模式下 WAN_DEV=ppp0 是虚拟口，物理口不在 $WAN_DEV 里）——
+  # 按 lan 过滤会把它漏掉（真机 2026-11-30 实录：enp4s0 停留在手工掩码）。
+  RPS_DEVS="$WAN_DEV ifb0 $(python3 -c 'import json;c=json.load(open("/etc/dert/config.json"));print(" ".join(p["name"] for p in c.get("ports",[])))' 2>/dev/null)"
   for d in $RPS_DEVS; do
     [ -e "/sys/class/net/$d/queues/rx-0" ] || continue
     for q in /sys/class/net/"$d"/queues/rx-*; do
