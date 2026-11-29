@@ -72,13 +72,16 @@ PYEOF
     [ -n "$V4" ] || V4=$(grep -E '^server=[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$CONF" 2>/dev/null | sort -u)
     [ -n "$V6" ] || V6=$(grep -E '^server=[0-9a-fA-F]*:[0-9a-fA-F:]+$' "$CONF" 2>/dev/null | sort -u)
     {
-      echo "# 由 networkd-dispatcher 生成（$IFACE $STATE）— 请勿手工修改"
+      # 不写注释行：dnsmasq 的 servers-file 里 `#` 是端口分隔符
+      # （server=1.2.3.4#53），整行 `# 由...` 会解析失败并导致
+      # 「no upstream servers configured」，全网 DNS 走 sing-box fakeip。
+      # 2026-11-29 真机实录。文件头标识改用下面的 P3-17 注释说明。
       printf '%s\n' "$V4" "$V6"
     } | grep -v '^$' > "${CONF}.$$.tmp" 2>/dev/null
     ;;
   *)
     {
-      echo "# 由 networkd-dispatcher 生成（$IFACE $STATE）— 请勿手工修改"
+      # 同上：servers-file 不能有 `#` 注释行
       python3 - "$SRC" <<'PYEOF'
 import sys
 for line in open(sys.argv[1]):

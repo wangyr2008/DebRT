@@ -736,7 +736,15 @@ def gen_nft(cfg, marks=None):
         "  # 但那更像 sing-box 的实现细节，不能依赖；哪天上游修了，UDP 也会被接管，这条链",
         "  # 就是唯一的保护。**别因为「UDP 不 hijack」就把它删掉。**",
         "  chain dns_bypass {",
-        "    type filter hook output priority mangle - 5; policy accept;",
+        # type 必须是 mangle（不能是 filter）：nft 的 hook 顺序是
+        # mangle → nat → filter，filter 链无论 priority 多小都在 mangle 之后。
+        # sing-box 的 output_prematch 是 mangle - 10（-160），会把本机 UDP/TCP
+        # queue to 100 进它自己的 DNS 规则；dns_bypass 若写成 filter，打标
+        # 永远晚一步，dnsmasq 的查询在打标前就被劫持（国外域名 fakeip）。
+        # mangle - 15（-165）保证先于 output_prematch 打上 mark。
+        # 2026-11-29 真机复核：改前 dig test-ipv6.com @127.0.0.1 返回
+        # 198.19.0.x（fakeip），dns_bypass counter 不涨。
+        "    type mangle hook output priority mangle - 15; policy accept;",
         "    meta l4proto { tcp, udp } th dport 53 counter meta mark set %s" % out_mark,
         "  }",
         "",
