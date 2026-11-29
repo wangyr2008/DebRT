@@ -44,6 +44,16 @@
   `inbound connection to`（redirect 恢复出的原始目的）补 real_dst——没有这级
   兜底，这类连接的 real_dst 永远是空（真机 2026-11-29 实测）。
 
+- **`upstream.conf` 的 `#` 注释让 dnsmasq 零上游**（1.14.6 故障链的最后一环）：
+  `network/dispatcher/70-dert-dns` 生成 `/run/dert-dns/upstream.conf` 时，第一行
+  写了 `# 由 networkd-dispatcher 生成…`。但 dnsmasq 的 `servers-file` 语法里
+  **`#` 是端口分隔符**（`server=1.2.3.4#53`），不是注释符——整行解析失败，
+  dnsmasq 报 `no upstream servers configured`，**一个上游都不发**。配合
+  `use-stale-cache`，它回放中毒期缓存的假 IP：国外域名（google/test-ipv6）
+  假、国内（baidu）真（baidu 从未中毒）——看起来像「只坏一半」，极难察觉。
+  dnsmasq 一重启（缓存清空）三件套全部消失。修掉两处 `echo "# …"`，并加
+  **生成器守卫**（跑生成器断言输出不含 `#`），防止回归。
+
 ### 说明
 
 - 兼容矩阵：sing-box ≤1.14.4 与 ≥1.14.5 均可用，两边互升互降都无需动对方；

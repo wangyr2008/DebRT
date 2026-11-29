@@ -328,6 +328,11 @@ assert re.search(r'\[ -n "\$V4" \] \|\| V4=\$\(grep', _hook2), \
     "P3-17 回归：ppp* 分支 v4 为空时没有回退 CONF 旧值"
 assert re.search(r'\[ -n "\$V6" \] \|\| V6=\$\(grep', _hook2), \
     "P3-17 回归：ppp* 分支 v6 为空时没有回退 CONF 旧值（重拨后运营商 v6 DNS 丢失）"
+# 2026-11-29：dnsmasq 的 servers-file 语法里 `#` 是端口分隔符（server=1.2.3.4#53），
+# 不是注释符。生成器写 `# 由…` 会让整行解析失败 → no upstream → use-stale-cache
+# 回放中毒缓存 → 全网 DNS fakeip（1.14.6 故障链的最后一环）。禁止生成注释行。
+assert not re.search(r'echo\s+"#', _hook2), \
+    "P3-17 回归：70-dert-dns 又往 upstream.conf 写 # 注释行（servers-file 里 # 是端口分隔符，dnsmasq 会零上游）"
 
 # P3-18：WAN 重拨换 IPv6 前缀后有两处陈旧状态必须修——
 #   ① sing-box 的 auto_redirect 只在启动时构建 nft 集合 inet6_local_address_set，

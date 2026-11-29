@@ -736,15 +736,15 @@ def gen_nft(cfg, marks=None):
         "  # 但那更像 sing-box 的实现细节，不能依赖；哪天上游修了，UDP 也会被接管，这条链",
         "  # 就是唯一的保护。**别因为「UDP 不 hijack」就把它删掉。**",
         "  chain dns_bypass {",
-        # type 必须是 mangle（不能是 filter）：nft 的 hook 顺序是
-        # mangle → nat → filter，filter 链无论 priority 多小都在 mangle 之后。
-        # sing-box 的 output_prematch 是 mangle - 10（-160），会把本机 UDP/TCP
-        # queue to 100 进它自己的 DNS 规则；dns_bypass 若写成 filter，打标
-        # 永远晚一步，dnsmasq 的查询在打标前就被劫持（国外域名 fakeip）。
-        # mangle - 15（-165）保证先于 output_prematch 打上 mark。
-        # 2026-11-29 真机复核：改前 dig test-ipv6.com @127.0.0.1 返回
-        # 198.19.0.x（fakeip），dns_bypass counter 不涨。
-        "    type mangle hook output priority mangle - 15; policy accept;",
+        # 注意：nft 没有 mangle 这种 chain type（只有 filter/route/nat），
+        # `priority mangle - 5` 只是借 mangle 的优先级数值。这里用 filter 是
+        # 对的：-155 已经早于 sing-box 的 output_prematch（route, mangle + 1
+        # = -149），打标时机没问题。重路由由 sing-box 的 route 链在结尾用
+        # ip_route_me_harder 按当前 skb mark 重查完成，不需要本链做。
+        # 2026-11-29 真机复核：旧写法打标 3216 包、四条上游查询全部从 ppp0
+        # 出网。之前「打标不涨」的真实原因是 upstream.conf 的 # 行让 dnsmasq
+        # 零上游、根本没发查询（见 network/dispatcher/70-dert-dns），与本链无关。
+        "    type filter hook output priority mangle - 5; policy accept;",
         "    meta l4proto { tcp, udp } th dport 53 counter meta mark set %s" % out_mark,
         "  }",
         "",
