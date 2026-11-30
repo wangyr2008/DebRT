@@ -7,6 +7,40 @@
 
 ## [Unreleased]
 
+## [0.1.146] - 2026-12-01
+
+> PD 换前缀后 dnsmasq 的 v6 监听停在旧 GUA 上——只有重启进程才能改绑。
+
+### Fixed
+
+- **换前缀后 dnsmasq 的 v6 socket 仍绑在旧 GUA 上**（`90-dert-lan-prefix`）：
+  `bind-dynamic` 只在启动时按 br-lan 当时的地址 bind，PD 换前缀后不会改绑。
+  真机 2026-12-01 01:02（运营商侧 LCP 超时重拨，上一会话 83.5 小时）实测：
+  重拨后新 GUA `2409:8a5e:a68:4941:…:53` → `connection refused`；70 分钟后
+  `ss -lntu` 里 **一个全局 v6 的 :53 监听都没有**，只剩
+  `127.0.0.1` / `192.168.10.1` / `[::1]` / `[fe80::…]%br-lan` 四条。
+  `ip-up.d/dert` 里的 `pkill -HUP dnsmasq` **不足以让它重新 bind**——HUP 只重读
+  servers-file / hosts，不动监听 socket（dnsmasq 自 11-29 13:59 起就没重启过，
+  跨过了这次换前缀）。
+  修法：钩子在 `prefix_change` 分支末尾加 `systemctl try-restart dnsmasq`。
+  重启会重读 servers-file，所以先判上游非空——带着零上游起来等于全网 DNS 挂掉，
+  比 GUA 上没有监听严重得多。
+  影响面有限（RA 通告的是 `DNS=_link_local`，设备照常解析），但任何把 GUA 当 DNS
+  的设备（手动配置、或从旧 RA 缓存下来的）会拿到 refused。
+
+### 说明
+
+- 排查同一次重拨时**核实并撤回**了一条误判：dnsmasq 统计里
+  `2409:805e:2000::6666 failed 31202 / 105026`（30%）**不是**这台服务器丢包。
+  逐台直发 30 个查询：它 30/30 应答、ICMP 10 包 0% 丢包；而另外三台在 105026 次
+  查询里失败数为 **0**——真实 UDP 网络不可能零丢包。这是 `all-servers` 抢答失败
+  （它恰好是 upstream.conf 里最后一个、平均延迟也最高 6–7ms vs 4ms）造成的计数
+  口径假象，对解析结果没有影响。因此**不做**「过滤无应答上游」那个改动。
+- 同批撤回的另一个归因：`queries answered from stale cache 93476 / 373350 ≈ 25%`
+  不是「上游慢到要靠 stale 兜底」。`use-stale-cache` 的语义是「条目一过期就直接
+  回旧的、同时后台刷新」，抖音 CDN 这类 TTL 30–60 秒的域名本来就会大量命中这个
+  分支（应答带 `EDE: 3 (Stale Answer)`、TTL=0 是正常现象）。
+
 ## [0.1.145] - 2026-11-30
 
 > 性能基线收编进 DebRT（sysctl / RPS/RFS / ring buffer / cake overhead+ack-filter），

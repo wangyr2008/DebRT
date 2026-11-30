@@ -350,6 +350,20 @@ assert re.search(r'^ +systemctl try-restart sing-box\.service', _hook3, re.M), \
 # 仍是旧 /64，发往新 LAN 前缀的 v6 会被当成代理流量劫持进 tun（真机 2026-11-09 复现）。
 assert re.search(r'systemctl is-active --quiet sing-box\.service', _hook3), \
     "P3-18 回归：重启 sing-box 前未确认它在运行"
+# v0.1.146：dnsmasq 的 v6 监听也是「只在启动时 bind」的陈旧状态。PD 换前缀后
+# bind-dynamic 不会改绑，socket 继续挂在已经不存在的旧 GUA 上（真机 2026-12-01
+# 01:02 运营商侧 LCP 超时重拨后实测：新 GUA → connection refused、旧 GUA → timeout，
+# 只有 link-local 与 192.168.10.1 正常）；`ip-up.d/dert` 的 `pkill -HUP dnsmasq`
+# 也不足以让它重新 bind（HUP 只重读 servers-file，不动监听 socket）。必须重启进程。
+# 这条只能做源码断言：钩子里是硬编码绝对路径的 shell，无 DERT_FSROOT 测试缝，
+# 跑起来要 root + 真实 networkd 事件。
+assert re.search(r'^ +systemctl try-restart dnsmasq\.service', _hook3, re.M), \
+    "P3-18 回归：前缀变更钩子不重启 dnsmasq（v6 监听停在旧 GUA，GUA 上的 DNS 全部 refused）"
+# 重启 dnsmasq 会重读 servers-file：上游还没写好时宁可不动，
+# 否则带着零上游起来等于全网 DNS 挂掉（比 GUA 上没监听严重得多）
+assert re.search(r'\[ -e /run/dert-dns/upstream\.conf \] && '
+                 r'\[ ! -s /run/dert-dns/upstream\.conf \]', _hook3), \
+    "P3-18 回归：重启 dnsmasq 前未确认上游已写好（servers-file 为空会让 dnsmasq 零上游）"
 # v0.1.66：首次记录分支不再比对 v6 前缀。
 # v0.1.59 引入的 cfg_covers() 读的是 00-dert-dns.json 的 dns.rules[].source_ip_cidr，
 # 而 v0.1.64 把该字段整个删掉了（白名单 DNS 改由 nft 按 MAC 分流，不再靠源 IP 判断）
@@ -1395,7 +1409,7 @@ assert _p48_bad == [], "P3-48 回归：%s" % "；".join(_p48_bad)
 print("审计守卫: 撤销表/546/PD新键/nat6矩阵/跨段组合/静态v6落盘/PPPoE-IPv6/热插拔守卫/B-2保留/C-6载波/"
       "P2-01清扫/P3-01锁标记/P3-02升级同步/P3-06三处v6/P3-03~05校验/P3-10控制字符/P3-07卸载/P3-08tmp/"
       "P3-12结构兜底/P3-13stage清理/P3-14servers预建/P3-16图标兜底/P3-17DNS回退/P3-18前缀钩子/"
-      "P3-19DNS按MAC分流/P3-20发布包含规/P3-21dnsmasq绑定/P3-23测试分层/P3-24无eval/"
+      "P3-19DNS按MAC分流/P3-20发布包含规/P3-21dnsmasq绑定/P3-22前缀后重启dnsmasq/P3-23测试分层/P3-24无eval/"
       "P3-25字段安全/P3-26下载加固/P3-27shellcheck/P3-28陈旧回收/P3-29看门狗事件化/P3-30全脚本set-u/P3-31发布签名/"
       "P3-32安装glob/P3-34单元硬化/P3-35结构化日志/P3-36sudoers生成/P3-37PWA独立窗口/"
       "P3-38iOS不放大+启动兜底/P3-39静态IP设备进列表/P3-40窄屏版本号/"

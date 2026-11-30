@@ -86,6 +86,35 @@ restart_singbox() {
     fi
 }
 
+# ④ 换前缀后重启 dnsmasq（v0.1.146）。
+#
+# 为什么必须重启：dnsmasq 的 v6 监听地址是 bind-dynamic 在启动时按 br-lan 当时
+# 的全局地址 bind 的。PD 换前缀后**它不会改绑**。真机 2026-12-01 01:02（运营商侧
+# LCP 超时重拨，旧前缀 2409:8a5e:a51:ef1::/64 → 新前缀 2409:8a5e:a68:4941::/64）实测：
+#     新 GUA …:4941:4083:aaff:fe47:3121:53 → connection refused
+#     70 分钟后 ss -lntu：全局 v6 的 :53 监听**一条都没有**，只剩
+#         127.0.0.1 / 192.168.10.1 / [::1] / [fe80::…]%br-lan 四条
+# `ip-up.d/dert` 里的 `pkill -HUP dnsmasq` **不足以让它重新 bind**——HUP 只重读
+# servers-file / hosts，不动监听 socket（该进程自 11-29 13:59 起就没重启过，完整
+# 跨过了这次换前缀）。只有重启进程。
+#
+# 影响面：RA 通告的是 `DNS=_link_local`（netgen.gen_lan_network），所以绝大多数
+# 设备照常解析；但任何把 GUA 当 DNS 的设备（手动配置、或从旧 RA 缓存下来的）
+# 会拿到 refused。属于必须修掉的陈旧状态，和 sing-box 的 local_address_set 同类。
+#
+# 重启会重读 servers-file，所以先确认上游已经写好了：pppd 的 ip-up.d 先于本钩子
+# 执行，正常路径下这里必然非空；万一为空（极端竞态），宁可先不重启——带着零上游
+# 起来等于全网 DNS 挂掉，比 GUA 上没有监听严重得多。
+restart_dnsmasq() {
+    systemctl is-active --quiet dnsmasq.service 2>/dev/null || return 0
+    if [ -e /run/dert-dns/upstream.conf ] && [ ! -s /run/dert-dns/upstream.conf ]; then
+        logger -t dert-lan "event=dnsmasq_restart_skipped reason=empty_upstream"
+        return 0
+    fi
+    systemctl try-restart dnsmasq.service 2>/dev/null \
+        && logger -t dert-lan "event=dnsmasq_restart if=$1"
+}
+
 NEW="$(lan_prefix)"
 OLD=""
 [ -f "$REC" ] && OLD="$(cat "$REC" 2>/dev/null)"
@@ -161,4 +190,7 @@ done
 #    同时让 ② 写的新配置被读取——它只在启动时读配置。
 #    v0.1.59 起不再以 local_address_set 存在为前提。
 restart_singbox "sing-box 已重启（重建 local_address_set + 重载 DNS 分流配置）"
+
+# ④ 同上：dnsmasq 的 v6 监听也要跟上新前缀（bind-dynamic 不改绑，必须重启进程）
+restart_dnsmasq "dnsmasq 已重启（v6 监听重新 bind 到新 GUA）"
 exit 0
