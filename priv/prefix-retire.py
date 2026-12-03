@@ -169,8 +169,17 @@ def _split_set(s):
 def main(argv):
     # 不带参数时自动探测 br-lan 当前前缀——apply-all 每次收敛都调它，
     # 用来兜住"事件漏收"的换前缀。
-    raw = argv[1].strip() if len(argv) > 1 else current_prefix()
-    olds = [a.strip() for a in argv[2:] if a.strip()]
+    #
+    # --no-reload（v0.1.149）：只写 drop-in，不碰 networkd。
+    # 给 90-dert-lan-prefix 用——它末尾会统一做一次 networkctl reconfigure br-lan，
+    # 而 reconfigure 本身就会重读 drop-in。两边各做一次会连开两个异步 reconfigure：
+    # 第二个在 link->state == LINK_STATE_INITIALIZED 时静默变成空操作，还容易和
+    # 刚拉起的 t=0 首条 RA 撞车（真机 2026-12-03 复现：12:50:48 的 RS 正好落在
+    # sd_radv_stop() 重建窗口里，没拿到回包）。
+    args = [a for a in argv[1:] if a != "--no-reload"]
+    no_reload = len(args) != len(argv) - 1
+    raw = args[0].strip() if args else current_prefix()
+    olds = [a.strip() for a in args[1:] if a.strip()]
     now = int(time.time())
 
     cur = _split_set(raw)
@@ -214,7 +223,8 @@ def main(argv):
             f.write(body)
         os.chmod(tmp, 0o644)
         os.replace(tmp, DROPIN)
-        reload_networkd()
+        if not no_reload:
+            reload_networkd()
 
     print(json.dumps({"ok": True, "current": " ".join(cur),
                       "retired": [p for _ts, p in items],

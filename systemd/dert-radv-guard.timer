@@ -1,0 +1,13 @@
+[Unit]
+Description=DebRT sd-radv 看门狗定时器（每 15 分钟；systemd 257.13 的 radv 会永久停机）
+
+[Timer]
+# 开机 5 分钟后再首跑：等 PD 下发、br-lan 拿到全局 v6
+OnBootSec=5min
+# 15 分钟 < RouterLifetimeSec=1800，保证客户端默认路由到期前能救回来
+OnUnitActiveSec=15min
+AccuracySec=30s
+Unit=dert-radv-guard.service
+
+[Install]
+WantedBy=timers.target

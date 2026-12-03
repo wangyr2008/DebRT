@@ -58,7 +58,9 @@ class Env:
             fake("nft", 'printf "%s" "$FAKE_NFT"'),
             # v0.1.139 起 health.py 查 TCP（-Hltn）：mDNS 也占 UDP 5353，
             # 用 UDP 判断会误报。按参数区分，TCP 侧单独给 FAKE_SS_TCP。
-            fake("ss", 'case "$*" in *ltn*) printf "%s" "$FAKE_SS_TCP" ;; '
+            # v0.1.149 起还查 `-A raw`（sd-radv 的 ipv6-icmp socket）。
+            fake("ss", 'case "$*" in *raw*) printf "%s" "$FAKE_SS_RAW" ;; '
+                       '*ltn*) printf "%s" "$FAKE_SS_TCP" ;; '
                        '*) printf "%s" "$FAKE_SS" ;; esac'),
             # 按接口返回不同内容：br-lan 与 ppp0 的前缀要能分别断言
             fake("ip", 'case "$*" in *ppp0*) printf "%s" "$FAKE_IP_WAN" ;; '
@@ -75,6 +77,8 @@ class Env:
             "FAKE_SS": "*:5353 *:*\n" if listening else "*:53 *:*\n",
             # health.py 查 TCP：没监听时必须是空输出（它只判断「有没有输出」）
             "FAKE_SS_TCP": "*:5353 *:*\n" if listening else "",
+            # sd-radv 的 ICMPv6 raw socket（`ss -H -A raw` 的真机输出形态）
+            "FAKE_SS_RAW": "*%br-lan:ipv6-icmp *:*\n",
             "FAKE_IP": ("    inet6 %s/64 scope global dynamic mngtmpaddr\n" % GUA),
             # WAN 默认给一个**不同**的 /64（真机正常态）
             "FAKE_IP_WAN": ("    inet6 2409:8a5e:a54:1fe0:98e6:5c85:448d:46a0/64 "
@@ -102,6 +106,30 @@ class Env:
 
     def close(self):
         shutil.rmtree(self.td, True)
+
+
+class RadvStopped(unittest.TestCase):
+    """v0.1.149：sd-radv 停机必须能在面板上看见。
+
+    systemd 257.13 的 radv_timeout() 单次 sendmsg 失败就 sd_radv_stop()，
+    引擎永久停机、RA 不再发送；客户端保留旧 GUA 但默认路由 30 分钟后过期，
+    表现为「有地址但上不了网」，而所有服务都 active。判据是 br-lan 上的
+    ipv6-icmp raw socket 消失（sd_radv_stop 会 safe_close 它）。
+    """
+
+    def test_missing_radv_socket_is_unhealthy(self):
+        e = Env()
+        self.addCleanup(e.close)
+        e.env_extra["FAKE_SS_RAW"] = ""
+        self.assertIn("ipv6:radv_socket", e.failed_names())
+
+    def test_no_global_v6_skips_check(self):
+        """IPv6 关着（br-lan 没有全局地址）时不报错，避免误报。"""
+        e = Env()
+        self.addCleanup(e.close)
+        e.env_extra["FAKE_IP"] = ""
+        e.env_extra["FAKE_SS_RAW"] = ""
+        self.assertNotIn("ipv6:radv_socket", e.failed_names())
 
 
 class AllHealthy(unittest.TestCase):

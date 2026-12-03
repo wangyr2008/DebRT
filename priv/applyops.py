@@ -354,6 +354,8 @@ OWN_UNITS = (
     ("dert-converge.timer", True),
     ("dert-pppoe-watchdog.service", False),
     ("dert-pppoe-watchdog.timer", True),
+    ("dert-radv-guard.service", False),
+    ("dert-radv-guard.timer", True),
     ("dert-netwatch.service", True),
     ("dert-wanq.service", False),
     ("dert-wanq.timer", True),

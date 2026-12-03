@@ -381,6 +381,27 @@ _idx_radv = _hook3.find("networkctl reconfigure br-lan")
 _idx_dns_call = _hook3.find('restart_dnsmasq "dnsmasq')
 assert _idx_radv >= 0 and _idx_dns_call >= 0 and _idx_radv < _idx_dns_call, \
     "P3-49 回归：radv reconfigure 必须在 restart_dnsmasq 之前（否则 dnsmasq 可能绑到旧地址）"
+# v0.1.149：sd-radv 会**永久**停机（radv_timeout 单次 sendmsg 失败 → sd_radv_stop；
+# radv_add_prefix 从不重启引擎），所以「换前缀时重建一次」不够，还需要：
+#   ① health 用 raw socket 判据让静默失效可见；
+#   ② 15 分钟自愈（< RouterLifetimeSec=1800）。
+# 同时消除 prefix-retire 与钩子各做一次 reconfigure 的异步竞态。
+_rg = open(os.path.join(ROOT, "priv", "radv-guard"), encoding="utf-8").read()
+assert "%br-lan:ipv6-icmp" in _rg, \
+    "P3-50 回归：radv-guard 不用 raw socket 判据（抓包/networkctl 都会假阴性）"
+assert "networkctl reconfigure br-lan" in _rg, \
+    "P3-50 回归：radv-guard 不重建 radv"
+_tmr = open(os.path.join(ROOT, "systemd", "dert-radv-guard.timer"), encoding="utf-8").read()
+assert "OnUnitActiveSec=15min" in _tmr, \
+    "P3-50 回归：radv-guard 周期不是 15 分钟（必须小于 RouterLifetimeSec=1800）"
+_hp = open(os.path.join(ROOT, "priv", "health.py"), encoding="utf-8").read()
+assert '"ipv6:radv_socket"' in _hp, \
+    "P3-50 回归：health 不再检查 sd-radv socket（静默失效会重新看不见）"
+assert "--no-reload" in _hook3, \
+    "P3-50 回归：钩子调 prefix-retire 没带 --no-reload（会和末尾 reconfigure 撞车）"
+_pr = open(os.path.join(ROOT, "priv", "prefix-retire.py"), encoding="utf-8").read()
+assert "--no-reload" in _pr, \
+    "P3-50 回归：prefix-retire.py 不支持 --no-reload"
 # v0.1.66：首次记录分支不再比对 v6 前缀。
 # v0.1.59 引入的 cfg_covers() 读的是 00-dert-dns.json 的 dns.rules[].source_ip_cidr，
 # 而 v0.1.64 把该字段整个删掉了（白名单 DNS 改由 nft 按 MAC 分流，不再靠源 IP 判断）
@@ -1432,4 +1453,4 @@ print("审计守卫: 撤销表/546/PD新键/nat6矩阵/跨段组合/静态v6落�
       "P3-32安装glob/P3-34单元硬化/P3-35结构化日志/P3-36sudoers生成/P3-37PWA独立窗口/"
       "P3-38iOS不放大+启动兜底/P3-39静态IP设备进列表/P3-40窄屏版本号/"
       "P3-41本机DNS走sing-box/P3-42出口质量探测装配/P3-43调试模式约束/P3-44面板不读root-only配置/"
-      "P3-45~48/P3-49前缀后重建radv/观察②③ 全部通过")
+      "P3-45~48/P3-49前缀后重建radv/P3-50radv看门狗+raw探针/观察②③ 全部通过")

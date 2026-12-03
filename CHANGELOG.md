@@ -7,6 +7,54 @@
 
 ## [Unreleased]
 
+## [0.1.149] - 2026-12-03
+
+> systemd 257.13 的 `sd-radv` 在单次 `sendmsg` 失败时会**永久停机**
+> （`radv_timeout()` → `sd_radv_stop()`），而 `radv_add_prefix()` 从不重启引擎。
+> 本版补上「raw socket 探针 + 15 分钟自愈」，并消除前缀钩子里的 reconfigure 竞态。
+
+### Fixed
+
+- **前缀钩子与 prefix-retire 各做一次 reconfigure 的异步竞态**
+  （`90-dert-lan-prefix` / `prefix-retire.py`）：钩子末尾本来就会
+  `networkctl reconfigure br-lan`，而 `prefix-retire.py` 的 `reload_networkd()`
+  也会 `networkctl reload` + `reconfigure br-lan`。两次异步 reconfigure 撞车时，
+  第二次在 `link->state == LINK_STATE_INITIALIZED` 会静默变成空操作，还容易和刚
+  拉起的 t=0 首条 RA 撞上（真机 2026-12-03：12:50:48 的外部 RS 正好落在
+  `sd_radv_stop()` 重建窗口里，没拿到回包）。修法：`prefix-retire.py` 新增
+  `--no-reload`，钩子用它调用，把 reload/reconfigure 收敛到钩子末尾唯一一次
+  （`reconfigure` 本身就会重读 drop-in，不需要额外 `networkctl reload`）。
+
+- **sd-radv 停机后没有任何恢复路径**（`priv/radv-guard` +
+  `dert-radv-guard.timer`）：`radv_timeout()` 在 `sd_radv_send(ra) < 0` 时直接
+  `sd_radv_stop(ra)`——销毁周期 RA 与 RS 收包的 event source、关闭 ICMPv6
+  socket、状态置 `RADV_STATE_IDLE`；`radv_add_prefix()` 只在
+  `sd_radv_is_running()` 为真时才发 RA，**从不调用 `sd_radv_start()`**。
+  引擎一旦停机，除非 `link->radv` 被重建，否则永不恢复。真机 2026-12-01 换前缀
+  （`a51:ef1::/64` → `a68:4941::/64`）后复现：12-03 抓包 35 秒 0 条 RA；设备保留
+  旧 GUA（valid 2.4 天）但默认路由按 `RouterLifetimeSec=1800` 到期后消失 →
+  「Wi-Fi 详情里有 IPv6 地址，但 IPv6 上不了网」，而面板上所有服务都是 active。
+  新看门狗每 15 分钟检查一次，缺失即 `networkctl reconfigure br-lan`。
+
+### Added
+
+- **`health.py` 新增 `ipv6:radv_socket`**：判据是 `ss -H -A raw` 里是否存在
+  `*%br-lan:ipv6-icmp`。`sd_radv_start()` 会 `icmp6_bind(br-lan)` 打开这个
+  `SOCK_RAW/IPPROTO_ICMPV6`，`sd_radv_stop()` 会 `safe_close()` 它；br-lan 没有开
+  `IPv6AcceptRA`，所以 networkd 在 br-lan 上唯一的 ipv6-icmp raw socket 就是 radv
+  的——socket 消失即引擎停机。不需要 root（`ss` 不带 `-p`）。
+  这是零成本、确定性的判据；之前判断「没有探针」是因为只考虑了 `networkctl
+  status` 与抓包（前者不含 radv 运行时状态，后者短窗口必然假阴性）。
+
+### 说明
+
+- **根因在上游，不在 DebRT**：systemd `main` 已修（瞬时 `ENOBUFS`/`ENETDOWN`/
+  `EADDRNOTAVAIL` 只记日志并重新调度，不停引擎）。持续跟进 Debian 13 的 systemd
+  更新即可，不在 DebRT 里自行打补丁重编 deb。
+- **不切 radvd**：外部 RS 实测尚未发现异常（初版「sd-radv 不响应 RS」是误判：
+  本机发的 RS 源地址就是 br-lan 自己的 link-local，被 `radv_process_packet()` 的
+  same-interface 检查按设计丢弃）。保持 B-21「单一 RA 源」。
+
 ## [0.1.148] - 2026-12-03
 
 > `sd-radv` 在 PD 换前缀后会停发 RA 且不响应 RS，客户端默认路由到期后 IPv6

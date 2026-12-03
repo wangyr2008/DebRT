@@ -1,0 +1,22 @@
+[Unit]
+Description=DebRT sd-radv 看门狗（引擎停机后重建 br-lan 的 RA）
+Documentation=https://github.com/wangyr2008/DebRT
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/dert/radv-guard
+TimeoutStartSec=30
+
+# ---- 硬化 ----
+# 与其余 root 单元保持一致用 true：strict/full 会把 /etc 挂成只读，而 DebRT 的
+# 升级流程要整目录替换 /usr/local/lib/dert，守卫 P3-34 禁止。
+ProtectSystem=true
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ProtectControlGroups=true
+ProtectKernelLogs=true

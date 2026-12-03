@@ -126,6 +126,35 @@ def mark_checks(checks):
           % (have, live))
 
 
+def radv_checks(checks):
+    """sd-radv 的 ICMPv6 raw socket 必须还在（v0.1.149）。
+
+    覆盖一个**静默**故障：systemd 257.13 的 `radv_timeout()` 在单次 `sendmsg`
+    失败时直接 `sd_radv_stop()`——销毁周期 RA 与 RS 收包的 event source、关闭
+    ICMPv6 socket、状态置 IDLE；而 `radv_add_prefix()` 只在 `sd_radv_is_running()`
+    为真时才发 RA，从不重启引擎。结果是 RA 永久停发，客户端保留旧 GUA
+    （valid 2.4 天）但默认路由 30 分钟后过期 →「Wi-Fi 里有 IPv6 地址但上不了网」，
+    而所有服务都是 active（真机 2026-12-01 换前缀后复现）。
+
+    判据是零成本且确定性的：`sd_radv_start()` 会 `icmp6_bind(br-lan)` 打开一个
+    `SOCK_RAW/IPPROTO_ICMPV6`，`sd_radv_stop()` 会 `safe_close()` 它；br-lan 没有
+    开 IPv6AcceptRA，所以 networkd 在 br-lan 上唯一的 ipv6-icmp raw socket 就是
+    radv 的。socket 消失 == 引擎停机。不需要 root（`ss` 不带 `-p` 即可）。
+    """
+    # 没有全局 v6 说明 IPv6 关着，不检查（不是故障）
+    rc, out = run(["ip", "-6", "addr", "show", "dev", "br-lan", "scope", "global"])
+    if rc != 0 or not any("inet6" in l for l in out.splitlines()):
+        return
+    rc, out = run(["ss", "-H", "-A", "raw"])
+    if rc != 0:
+        return  # ss 不可用（测试环境/极简系统）：不误报
+    alive = any("%br-lan:ipv6-icmp" in l for l in out.splitlines())
+    check(checks, "ipv6:radv_socket", alive,
+          "radv 在跑" if alive else
+          "sd-radv 已停机（RA 不再发送，客户端默认路由 30 分钟后失效；"
+          "`networkctl reconfigure br-lan` 可重建）")
+
+
 def prefix_checks(checks):
     """nft 里的 v6 DNAT 目标必须等于 br-lan 当前 GUA。
 
@@ -241,6 +270,7 @@ def main(argv=None):
     nft_checks(checks)
     mark_checks(checks)
     prefix_checks(checks)
+    radv_checks(checks)
     dns_checks(checks)
     state_checks(checks)
     config_check(checks)

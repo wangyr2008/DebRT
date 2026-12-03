@@ -66,6 +66,7 @@ install -m 755 "$SRC_DIR/priv/wait-wan"       "$LIB_DIR/wait-wan"
 install -m 755 "$SRC_DIR/priv/wait-dns-upstream" "$LIB_DIR/wait-dns-upstream"
 install -m 755 "$SRC_DIR/priv/wan-addr-sync"  "$LIB_DIR/wan-addr-sync"
 install -m 755 "$SRC_DIR/priv/pppoe-watchdog" "$LIB_DIR/pppoe-watchdog"
+install -m 755 "$SRC_DIR/priv/radv-guard"     "$LIB_DIR/radv-guard"
 install -m 755 "$SRC_DIR/priv/netwatch"       "$LIB_DIR/netwatch"
 install -m 644 "$SRC_DIR/panel/"*.py          "$LIB_DIR/panel/"
 mkdir -p "$LIB_DIR/panel/static"
@@ -94,6 +95,10 @@ install -m 644 "$SRC_DIR/systemd/dert-converge.timer"  /etc/systemd/system/
 install -m 644 "$SRC_DIR/systemd/dert-dns-sync.service" /etc/systemd/system/
 install -m 644 "$SRC_DIR/systemd/dert-pppoe-watchdog.service" /etc/systemd/system/
 install -m 644 "$SRC_DIR/systemd/dert-pppoe-watchdog.timer" /etc/systemd/system/
+# sd-radv 看门狗（v0.1.149）：systemd 257.13 的 radv 在单次 sendmsg 失败后会
+# 永久停机（radv_timeout → sd_radv_stop），且 radv_add_prefix 从不重启引擎
+install -m 644 "$SRC_DIR/systemd/dert-radv-guard.service" /etc/systemd/system/
+install -m 644 "$SRC_DIR/systemd/dert-radv-guard.timer" /etc/systemd/system/
 install -m 644 "$SRC_DIR/systemd/dert-netwatch.service" /etc/systemd/system/
 # WAN 出口质量探测（v0.1.119）：health 只看 ppp0 在不在，测不出「在但劣化」
 install -m 644 "$SRC_DIR/systemd/dert-wanq.service" /etc/systemd/system/
@@ -260,6 +265,8 @@ else
   # PPPoE 看门狗：pppd 卡在"服务 active 但 ppp0 消失"时无人自愈（真机实录）
   systemctl enable --now dert-pppoe-watchdog.timer >/dev/null 2>&1 || true
   systemctl restart dert-pppoe-watchdog.timer >/dev/null 2>&1 || true
+  # sd-radv 看门狗：sd-radv 停机后 RA 永久停发，客户端「有地址但上不了网」
+  systemctl enable --now dert-radv-guard.timer >/dev/null 2>&1 || true
   systemctl enable --now dert-netwatch.service >/dev/null 2>&1 || true
   # WAN 出口质量探测：每 60 秒一轮 v4/v6 丢包与延迟，跳变时写事件
   systemctl enable --now dert-wanq.timer >/dev/null 2>&1 || true

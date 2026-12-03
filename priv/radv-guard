@@ -1,0 +1,60 @@
+#!/bin/sh
+# DebRT sd-radv 看门狗（v0.1.149）
+#
+# 背景：systemd 257.13 的 radv_timeout() 在单次 sendmsg 失败时直接
+# sd_radv_stop()——销毁周期 RA 与 RS 收包的 event source、关闭 ICMPv6
+# socket、状态置 IDLE；而 networkd-radv.c 的 radv_add_prefix() 只在
+# sd_radv_is_running() 为真时才发 RA，**从不调用 sd_radv_start()**。
+# 引擎一旦停机，除非 link->radv 被重建，否则永不恢复。
+#
+# 后果是静默失效：设备保留旧 RA 给的 GUA（valid 2.4 天），但默认路由按
+# RouterLifetimeSec=1800 到期后消失 →「Wi-Fi 详情里有 IPv6 地址，但 IPv6
+# 上不了网」，而面板上所有服务都是 active。真机 2026-12-01 换前缀后复现，
+# 直到 12-03 手动 networkctl reconfigure br-lan 才恢复。
+#
+# 判据（零成本、确定性）：sd_radv_start() 会 icmp6_bind(br-lan) 打开一个
+# SOCK_RAW/IPPROTO_ICMPV6，sd_radv_stop() 会 safe_close() 它；br-lan 没有开
+# IPv6AcceptRA，所以 networkd 在 br-lan 上唯一的 ipv6-icmp raw socket 就是
+# radv 的。socket 消失 == 引擎停机。`ss` 不带 -p 即可，不需要 root。
+#
+# 策略：缺失就 networkctl reconfigure br-lan（只重建 br-lan 的 RA 引擎，
+# 不动 ppp0 会话）。timer 15 分钟 < RouterLifetimeSec=1800，保证客户端
+# 默认路由到期之前能救回来。
+set -u
+
+CFG=/etc/dert/config.json
+[ -f "$CFG" ] || exit 0
+
+# IPv6 关着就没有 radv，不检查
+EN="$(python3 -c '
+import json, sys
+try:
+    c = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+v = c.get("ipv6") or {}
+print("1" if v.get("enabled") else "0")
+' "$CFG" 2>/dev/null)"
+[ "$EN" = "1" ] || exit 0
+
+# PD 还没下发时 br-lan 没有全局 v6，此时不该有 radv，跳过（别和 networkd 抢跑）
+ip -6 addr show dev br-lan scope global 2>/dev/null | grep -q "inet6" || exit 0
+
+SS="$(command -v ss || echo /usr/bin/ss)"
+
+# socket 在 → 一切正常，直接退出（绝大多数情况下走这里）
+"$SS" -H -A raw 2>/dev/null | grep -q "%br-lan:ipv6-icmp" && exit 0
+
+logger -t dert-radv "event=radv_missing action=reconfigure"
+if networkctl reconfigure br-lan 2>/dev/null; then
+    # 给 networkd 一点时间重建 radv，再确认一次（失败也只记日志，不影响退出码）
+    sleep 3
+    if "$SS" -H -A raw 2>/dev/null | grep -q "%br-lan:ipv6-icmp"; then
+        logger -t dert-radv "event=radv_recovered if=br-lan"
+    else
+        logger -t dert-radv "event=radv_still_missing if=br-lan"
+    fi
+else
+    logger -t dert-radv "event=radv_reconfigure_failed if=br-lan"
+fi
+exit 0
