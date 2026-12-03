@@ -7,6 +7,39 @@
 
 ## [Unreleased]
 
+## [0.1.148] - 2026-12-03
+
+> `sd-radv` 在 PD 换前缀后会停发 RA 且不响应 RS，客户端默认路由到期后 IPv6
+> 静默失效——面板一切正常，只有设备「Wi-Fi 里还有 IPv6 地址但上不了网」。
+> 本版在前缀变更钩子里补一次 `networkctl reconfigure br-lan` 重建 radv。
+
+### Fixed
+
+- **换前缀后 sd-radv 停发 RA，客户端 IPv6 静默失效**（`90-dert-lan-prefix`）：
+  12-01 01:02 运营商侧重拨换前缀（`2409:8a5e:a51:ef1::/64` →
+  `2409:8a5e:a68:4941::/64`）后，networkd 的 `sd-radv` 停止发送 RA，**并且不再
+  响应 RS**。12-03 真机实测：
+  - `tcpdump -i br-lan 'icmp6 and ip6[40]==134'` 35 秒 0 条 RA；
+  - MatePad（`TGR-W00`，随机 MAC `82:4b:7a:61:82:6d`）连发 3 个 RS，无一回应；
+  - 设备仍持有旧 RA 下发的 GUA（`valid_lft` 2.4 天），但默认路由按
+    `RouterLifetimeSec=1800` 到期后消失 → 面板显示一切正常，只有客户端表现为
+    「Wi-Fi 详情里有 IPv6 地址，但 IPv6 上不了网」。
+  - 手动 `networkctl reconfigure br-lan` 后 3 秒内 RA 恢复（length 80，带 prefix），
+    MatePad 的 v6 conntrack 从 4 条涨到 8 条。
+  
+  `prefix-retire.py` 里的 `reload_networkd()` 只在 drop-in 内容变化时调用；
+  前缀稳定后 drop-in 不再变，radv 若在此之后停掉就没有任何东西再碰它。修法：
+  钩子在 `restart_dnsmasq` **之前**无条件补一次 `networkctl reconfigure br-lan`
+  （顺序不能反：reconfigure 让地址最终落定，dnsmasq 随后重启才能 bind 到最终地址）。
+
+### 说明
+
+- **为什么不在 health 里做「RA 是否在发」的检测**：radv 停掉后连 RS 都不回，
+  没有可用的探针；而周期 RA 的间隔是 RFC 4861 的 200–600 秒随机，短窗口抓包
+  必然假阴性，长窗口（≥700 秒）又不适合放进 health。`networkctl status` 的
+  文本与 `--json` 输出都不含 prefix/radv 运行时状态（正常时也没有），同样不可用。
+  所以只做「换前缀时重建」这一条确定性修复。
+
 ## [0.1.147] - 2026-12-03
 
 > sing-box **1.14.7** 把 auto_redirect 的默认 mark **退回低位**（只有 1.14.5/1.14.6

@@ -191,6 +191,28 @@ done
 #    v0.1.59 起不再以 local_address_set 存在为前提。
 restart_singbox "sing-box 已重启（重建 local_address_set + 重载 DNS 分流配置）"
 
+# ④' 强制重建 radv（v0.1.148）。
+#
+# 真机 2026-12-01 换前缀后（2409:8a5e:a51:ef1::/64 → 2409:8a5e:a68:4941::/64），
+# sd-radv 停止发送 RA，**并且不再响应 RS**：2026-12-03 抓包 35 秒 0 条 RA，
+# MatePad（T82… 随机 MAC 82:4b:7a:61:82:6d）连发 3 个 RS 无一回应。
+# 后果：设备保留着旧 RA 给的 GUA（valid 2.4 天），但默认路由按
+# RouterLifetimeSec=1800 到期后消失 → 表现为「Wi-Fi 详情里还有 IPv6 地址，
+# 但 IPv6 上不了网」。手动 `networkctl reconfigure br-lan` 后 3 秒内 RA 恢复，
+# 设备随即重建 v6 连接（conntrack 4→8 条）。
+#
+# 为什么 prefix-retire.py 的 reconfigure 不够：它只在 drop-in 内容变化时调
+# reload_networkd()；前缀稳定后 drop-in 不再变，radv 若在此之后停掉就没有
+# 任何东西再碰它。这里在**每次换前缀**时无条件补一次，与 drop-in 是否变化无关。
+#
+# 顺序放在 restart_dnsmasq 之前：reconfigure 会让地址最终落定，dnsmasq 随后
+# 重启才能 bind 到最终地址（真机实测同一前缀下地址不变，但换前缀的瞬间
+# br-lan 可能短暂持有两个全局地址）。
+if command -v networkctl >/dev/null 2>&1; then
+    networkctl reconfigure br-lan 2>/dev/null \
+        && logger -t dert-lan "event=radv_reconfigure if=br-lan"
+fi
+
 # ④ 同上：dnsmasq 的 v6 监听也要跟上新前缀（bind-dynamic 不改绑，必须重启进程）
 restart_dnsmasq "dnsmasq 已重启（v6 监听重新 bind 到新 GUA）"
 exit 0

@@ -364,6 +364,23 @@ assert re.search(r'^ +systemctl try-restart dnsmasq\.service', _hook3, re.M), \
 assert re.search(r'\[ -e /run/dert-dns/upstream\.conf \] && '
                  r'\[ ! -s /run/dert-dns/upstream\.conf \]', _hook3), \
     "P3-18 回归：重启 dnsmasq 前未确认上游已写好（servers-file 为空会让 dnsmasq 零上游）"
+# v0.1.148：sd-radv 在 PD 换前缀后会停止发送 RA，且不再响应 RS。真机 2026-12-03
+# 实测（前缀 12-01 01:02 换过）：抓包 35 秒 0 条 RA；MatePad 连发 3 个 RS 无一回应；
+# 设备保留旧 GUA（valid 2.4 天），但默认路由按 RouterLifetimeSec=1800 到期后消失
+# → "Wi-Fi 详情里还有 IPv6 地址，但 IPv6 上不了网"。手动 reconfigure 后 3 秒内
+# RA 恢复、conntrack 从 4 条涨到 8 条。
+# prefix-retire.py 的 reconfigure 只在 drop-in 内容变化时调 reload_networkd()；
+# 前缀稳定后 drop-in 不再变，radv 若在此之后停掉就没人管。钩子必须自己补一次。
+assert re.search(r'^ +networkctl reconfigure br-lan', _hook3, re.M), \
+    "P3-49 回归：前缀变更钩子不重建 radv（sd-radv 停发 RA 后客户端默认路由到期，" \
+    "IPv6 静默失效，表现为「有地址但上不了网」）"
+# 顺序：reconfigure 让 br-lan 的地址最终落定，dnsmasq 随后重启才能 bind 到最终地址。
+# 反过来（先重启 dnsmasq 再 reconfigure）换前缀瞬间可能绑到即将消失的那个地址。
+# 比的是 restart_dnsmasq 的**调用点**（函数定义在文件前半段，含同样的 systemctl 字样）。
+_idx_radv = _hook3.find("networkctl reconfigure br-lan")
+_idx_dns_call = _hook3.find('restart_dnsmasq "dnsmasq')
+assert _idx_radv >= 0 and _idx_dns_call >= 0 and _idx_radv < _idx_dns_call, \
+    "P3-49 回归：radv reconfigure 必须在 restart_dnsmasq 之前（否则 dnsmasq 可能绑到旧地址）"
 # v0.1.66：首次记录分支不再比对 v6 前缀。
 # v0.1.59 引入的 cfg_covers() 读的是 00-dert-dns.json 的 dns.rules[].source_ip_cidr，
 # 而 v0.1.64 把该字段整个删掉了（白名单 DNS 改由 nft 按 MAC 分流，不再靠源 IP 判断）
@@ -1414,4 +1431,5 @@ print("审计守卫: 撤销表/546/PD新键/nat6矩阵/跨段组合/静态v6落�
       "P3-25字段安全/P3-26下载加固/P3-27shellcheck/P3-28陈旧回收/P3-29看门狗事件化/P3-30全脚本set-u/P3-31发布签名/"
       "P3-32安装glob/P3-34单元硬化/P3-35结构化日志/P3-36sudoers生成/P3-37PWA独立窗口/"
       "P3-38iOS不放大+启动兜底/P3-39静态IP设备进列表/P3-40窄屏版本号/"
-      "P3-41本机DNS走sing-box/P3-42出口质量探测装配/P3-43调试模式约束/P3-44面板不读root-only配置/观察②③ 全部通过")
+      "P3-41本机DNS走sing-box/P3-42出口质量探测装配/P3-43调试模式约束/P3-44面板不读root-only配置/"
+      "P3-45~48/P3-49前缀后重建radv/观察②③ 全部通过")
