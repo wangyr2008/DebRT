@@ -63,16 +63,17 @@ class TestFlowChainArtifact(unittest.TestCase):
             self.assertIn('log prefix "dertflow %s "' % p, body)
 
     def test_tun_mark_follows_singbox_scheme(self):
-        """tun 分类打的是 sing-box 的 InputMark——值随版本漂移
-        （≤1.14.4=0x2023 / ≥1.14.5=0x04000000，sing-tun cbdec1b），
-        两套都必须能生成，且默认（干净环境探测兜底）落到新方案。"""
+        """tun 分类打的是 sing-box 的 InputMark——值随版本漂移过两次
+        （≤1.14.4 与 ≥1.14.7=0x2023，只有 1.14.5/1.14.6=0x04000000），
+        两套都必须能生成；默认（干净环境：无 ip rule / 无 config / 无 sing-box）
+        落到 LEGACY——1.14.7 起默认值已退回低位。"""
         cfg = json.loads(json.dumps(self.cfg))
         cfg["debug"] = {"flow": True}
         b_legacy = self.ng.gen_nft(cfg, marks=self.ng.MARKS_LEGACY)
         self.assertIn("meta mark 0x00002023", b_legacy)
         b_high = self.ng.gen_nft(cfg, marks=self.ng.MARKS_HIGH)
         self.assertIn("meta mark 0x04000000", b_high)
-        self.assertIn("meta mark 0x04000000", self.body(True))
+        self.assertIn("meta mark 0x00002023", self.body(True))
 
     def test_singbox_uses_dnat_not_loopback(self):
         """真机对照实验（60 秒）：redirect 之后 `ip daddr 127.0.0.0/8` 命中 0 次，

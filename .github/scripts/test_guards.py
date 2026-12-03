@@ -792,7 +792,8 @@ assert "dns_bypass" in _ng_src, \
     "P3-19 回归：netgen 没生成 dns_bypass 链（dnsmasq 上游会被 InputMark 送进 tun → fakeip → 断网）"
 assert "detect_singbox_marks" in _ng_src and "meta mark set %s" in _ng_src, \
     "P3-19 回归：dns_bypass 的 mark 必须运行时探测（OutputMark 随 sing-box 版本漂移：" \
-    "≤1.14.4=0x2024 / ≥1.14.5=0x08000000，sing-tun cbdec1b；写死任一套都会在另一套上全网 DNS fakeip 化，真机 2026-11-29 实录）"
+    "≤1.14.4 与 ≥1.14.7=0x2024 / 1.14.5–1.14.6=0x08000000，sing-tun cbdec1b 挪高位、" \
+    "e2a9a87 又挪回来；写死任一套都会在另一套上全网 DNS fakeip 化，真机 2026-11-29 / 2026-12-03 实录）"
 
 # v0.1.67：前缀变化改由 dert-netwatch 订阅 rtnetlink 触发，ip-up 不再延迟调用。
 # 背景：v0.1.65 用 systemd-run --on-active=20s 去猜 PD 委派耗时——那是把时序

@@ -8,7 +8,7 @@
 | 资源 | sing-box（你的配置占用） | DebRT 底座占用 |
 |---|---|---|
 | nftables 表 | `sing-box`（tun `auto_redirect` 自动生成） | 仅 `inet dert_base` |
-| fwmark / 路由表 | mark 随版本漂移（≤1.14.4：`0x2023`/`0x2024`；≥1.14.5：`0x04000000`/`0x08000000`，sing-tun cbdec1b）、表 `2022`（tun `auto_route`） | 借用 sing-box 的 OutputMark 标记本机 DNS 绕过 tun（`dns_bypass` 链），运行时经 `netgen.detect_singbox_marks` 探测，不添加自己的 ip rule |
+| fwmark / 路由表 | mark 随版本漂移（≤1.14.4 与 ≥1.14.7：`0x2023`/`0x2024`；1.14.5–1.14.6：`0x04000000`/`0x08000000`，sing-tun cbdec1b 挪高位、e2a9a87 又挪回来）、表 `2022`（tun `auto_route`） | 借用 sing-box 的 OutputMark 标记本机 DNS 绕过 tun（`dns_bypass` 链），取值机制见 §3「mark 观测与对账」，**不添加自己的 ip rule** |
 | tun 网段 | `172.19.0.1/30`、`fdfe:dcba:9876::/126` | LAN 默认 `192.168.10.0/24` |
 | fakeip 网段 | `198.19.0.0/16`、`fc00::/18` | 不使用（LAN 配置若与之重叠会被拒绝保存） |
 | NAT6 ULA | — | `fda1:9e3a:8b7f::/48`（固定默认，避开 fdfe:dcba） |
@@ -68,6 +68,19 @@
   同时该钩子会清掉 br-lan 上旧前缀的 RA 路由——旧前缀已不被运营商委派，
   留着只会让旧地址的流量继续被当本地直连（源地址出网被 uRPF 丢弃）。
   日志：`journalctl -t dert-lan`。
+- **mark 观测与对账（v0.1.147）**：`dns_bypass` 借的 OutputMark 是 sing-box 的
+  内部值，随内核版本漂移过两次（≤1.14.4 与 ≥1.14.7 = `0x2024`，1.14.5/1.14.6 =
+  `0x08000000`）。DebRT 不靠版本表猜，而是三段式：
+  1. **观测**：`ip rule` 的 9000/9001 是运行中 sing-box 的绝对真值，每次生成都读；
+     读到就写进 `/var/lib/dert/singbox-marks.json`（**DebRT 自己的状态文件**，
+     sing-box 不读不写，也不进备份包）；
+  2. **持久化**：开机时 sing-box 还没起来，用上次观测到的值生成 nft；
+  3. **对账**：`nft-mark-sync` 挂在 sing-box 的 `ExecStartPost`，比对盘上
+     `dert-base.nft` 的 `dns_bypass` mark 与活 ip rule，不一致才重生成 + 重载。
+     mark 只在重启时变，所以这一步能闭合整条漂移链。
+  兜底顺序是「活 rule → config.json 显式配置 → 持久化 → 版本区间（仅首次）」；
+  版本号只用于从没观测过的冷启动。日志：`journalctl -t dert-nft-mark`。
+  健康检查里另有一条只读项 `nft:dns_bypass_mark`，不一致时面板直接标红。
 
 ## 4. 冲突自检清单
 

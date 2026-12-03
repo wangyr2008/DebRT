@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -23,7 +24,7 @@ def fake(name, body):
 class Env:
     """假根 + 假命令。默认全部健康，用例只改自己关心的那一项。"""
 
-    def __init__(self, *, services_up=True, nft_rules=4, v6_target=GUA,
+    def __init__(self, *, services_up=True, nft_rules=3,
                  listening=True, resolv=True, converge_failed=False):
         self.td = tempfile.mkdtemp(prefix="dert-health-")
         self.root = os.path.join(self.td, "root")
@@ -44,12 +45,12 @@ class Env:
 
         # 真机上「规则数」统计的是所有含 "dnat ip" 的行（v4 的 "dnat ip to" 与
         # v6 的 "dnat ip6 to" 都算），总数应为 4。这里按总数生成。
+        # v0.1.64 起分流用 redirect（目标地址由内核按入接口选），正常 3 条：
+        # 白名单 1 + 本机 127.0.0.1 / ::1 各 1
         nft_out = "table inet dert_dns {\n"
-        v4 = nft_rules - (1 if v6_target else 0)
-        for _ in range(max(v4, 0)):
-            nft_out += "        iifname \"br-lan\" dnat ip to 192.168.10.1\n"
-        if v6_target:
-            nft_out += ("        iifname \"br-lan\" dnat ip6 to [%s]:5353\n" % v6_target)
+        for _ in range(max(nft_rules, 0)):
+            nft_out += ("        iifname \"br-lan\" meta l4proto { tcp, udp } "
+                        "th dport 53 redirect to :5353\n")
         nft_out += "}\n"
 
         fakes = [
@@ -132,10 +133,16 @@ class DetectsProblems(unittest.TestCase):
         # 直接写 table 定义是「追加」不是「替换」，真机曾堆到 20 条
         self.assertIn("nft:dert_dns_rules", self._failed(nft_rules=8))
 
-    def test_v6_target_mismatch(self):
-        # 前缀变了但 nft 没跟上 → 白名单 v6 DNS 全打向不存在的地址
-        self.assertIn("nft:v6_target",
-                      self._failed(v6_target="2409:8a5e:dead::1"))
+    def test_v6_target_check_removed(self):
+        """v0.1.147：分流改用 redirect 后表里没有 v6 目标，旧检查长期误报，已删。
+
+        真机 2026-12-03：br-lan 有 GUA、表里全是 `redirect to :5353`，
+        `nft:v6_target` 永远报「没有 v6 目标」——面板长期显示「部分异常」，
+        会把真正的问题（比如 mark 漂移）淹掉。
+        """
+        e = Env()
+        self.addCleanup(e.close)
+        self.assertNotIn("nft:v6_target", e.failed_names())
 
     def test_lan_wan_same_prefix(self):
         """LAN 与 WAN 同前缀必须报红。
@@ -189,6 +196,55 @@ class OutputContract(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("service:", r.stdout)
         self.assertNotIn("{", r.stdout, "--quiet 不应输出 JSON")
+
+
+class MarkDrift(unittest.TestCase):
+    """盘上 nft 的 dns_bypass mark 必须等于内核 ip rule 9000 的 OutputMark。
+
+    真机 2026-12-03：sing-box 升到 1.14.7 后重启，内核的 mark 换成 0x2024，
+    盘上还是 1.14.6 的 0x08000000——dnsmasq 上游落进 tun0 被 hijack 成 fakeip，
+    非白名单设备的外网域名全断，而**所有服务都是 active**。这条检查是唯一能在
+    面板上看见它的地方。
+    """
+
+    def _checks(self, disk, live):
+        sys.path.insert(0, support.PRIV)
+        import health  # noqa: E402
+        td = tempfile.mkdtemp(prefix="dert-mark-")
+        self.addCleanup(shutil.rmtree, td, True)
+        os.makedirs(os.path.join(td, "etc", "nftables.d"))
+        with open(os.path.join(td, "etc", "nftables.d", "dert-base.nft"), "w") as f:
+            f.write("table inet dert_base {\n  chain dns_bypass {\n"
+                    "    meta l4proto { tcp, udp } th dport 53 meta mark set %s\n"
+                    "  }\n}\n" % disk)
+        old_fs, old_run = health._FS, health.run
+        health._FS = td
+        health.run = lambda args, timeout=8: (0, live)
+        try:
+            checks = []
+            health.mark_checks(checks)
+            return checks
+        finally:
+            health._FS, health.run = old_fs, old_run
+
+    def test_drift_is_reported(self):
+        c = self._checks("0x08000000",
+                         "9000:\tfrom all fwmark 0x2024/0x2025 goto 9002\n")
+        self.assertEqual(len(c), 1)
+        self.assertFalse(c[0]["ok"], "盘上与内核不一致必须报红")
+        self.assertIn("0x08000000", c[0]["detail"])
+        self.assertIn("0x2024", c[0]["detail"])
+
+    def test_consistent_is_ok(self):
+        c = self._checks("0x00002024",
+                         "9000:\tfrom all fwmark 0x2024/0x2025 goto 9002\n")
+        self.assertTrue(c[0]["ok"])
+
+    def test_skips_when_singbox_down(self):
+        # 没有 9000 规则（sing-box 停着）不是故障，跳过而不是误报
+        c = self._checks("0x00002024", "")
+        self.assertTrue(c[0]["ok"])
+        self.assertIn("跳过", c[0]["detail"])
 
 
 if __name__ == "__main__":

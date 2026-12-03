@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# nft-mark-sync —— sing-box 启动后，把盘上 dert-base.nft 的 dns_bypass mark 与内核对齐
+#
+# 由 sing-box.service 的 ExecStartPost 调用（root，要读 ip rule / 写 nft）。
+#
+# 为什么需要它：dns_bypass 借的是 sing-box auto_redirect 的 OutputMark，而这个值
+# 随内核版本漂移过两次（≤1.14.4 与 ≥1.14.7 = 0x2024，1.14.5/1.14.6 = 0x08000000，
+# 见 netgen.py 常量区）。盘上的 nft 是**上一次生成时固化**的；升级二进制后重启，
+# 内核里的 ip rule 换了、盘上没换，而收敛只在「生成物与盘上文件不一致」时才重写
+# ——两边各自自洽、只有内核变了，这条链就悄悄失效：dnsmasq 的上游查询落进 tun0
+# 被 hijack 成 fakeip，非白名单设备的外网域名全断（真机 2026-12-03：1.14.7 重启
+# 后 12 分钟无人发现，`dig google.com @192.168.10.1` = 198.19.0.45）。
+#
+# 为什么挂在启动后：mark 只在 sing-box 重启时变化，所以「启动后对一次账」能闭合
+# 整条漂移链，而且**不需要任何版本号知识**——版本表会被下一次内核改动作废，
+# 对账不会。
+#
+# 与 apply-all 的关系：不取 apply 锁（apply-all 可能在重启 sing-box 时持锁等待
+# 本钩子返回，取锁会死锁）。只在真出现不一致时才写盘，写盘用「临时文件 + mv」
+# 原子替换；即便与收敛撞车，两边算出来的值也来自同一份活 ip rule。
+set -u
+# 不重设 PATH：systemd 给服务的默认 PATH 已含 /usr/sbin（nft/ip 在这），
+# 重设会把测试用的假命令目录盖掉——与 dns-split-sync 的处理一致。
+
+# 测试缝（与 dns-split-sync 一致）：未设 DERT_FSROOT 时与生产路径逐字相同。
+FSROOT="${DERT_FSROOT:-}"
+LIB="${FSROOT}/usr/local/lib/dert"
+NFT_FILE="${FSROOT}/etc/nftables.d/dert-base.nft"
+WAIT_SECS="${DERT_MARK_WAIT:-20}"   # 测试缝：等 9000 规则的秒数
+
+# P3-35：事件日志统一成 `event=<snake_case> k=v …`，自由文本没法聚合
+log() {  # log <event> [k=v ...]
+    local event="$1"; shift
+    logger -t dert-nft-mark -p user.notice "event=$event $*" 2>/dev/null || true
+}
+
+[ -f "$NFT_FILE" ] || exit 0
+
+# 表不存在时不要动：那份文件里是 `flush table inet dert_base`，没有表会报错。
+# 此时也轮不到本钩子管——dert-apply 建表时会用（那时已能读到的）活 ip rule。
+nft list table inet dert_base >/dev/null 2>&1 || exit 0
+
+# 1. 等 auto_route 的 9000 规则出现：sing-box 要装完 tun 才会挂这两条。
+#    取不到就退出——不是故障，下次收敛仍会重生成。
+live=""
+i=0
+while [ "$i" -lt "$WAIT_SECS" ]; do
+    live=$(ip rule show 2>/dev/null | awk '
+        $1 == "9000:" {
+            for (k = 2; k <= NF; k++) if ($k == "fwmark") { print $(k + 1); exit }
+        }')
+    [ -n "$live" ] && break
+    sleep 1
+    i=$((i + 1))
+done
+if [ -z "$live" ]; then
+    log skip reason=no_iprule timeout=${WAIT_SECS}s
+    exit 0
+fi
+live_val=${live%%/*}                      # 0x2024/0x2025 → 0x2024（掩码不参与比较）
+live_val=$(printf '0x%08x' "$live_val")   # 统一成 8 位，便于逐字比对
+
+# 2. 读盘上 dns_bypass 打的值
+have_val=$(sed -n '/chain dns_bypass/,/^  }/p' "$NFT_FILE" \
+    | sed -n 's/.*meta mark set \(0x[0-9a-fA-F]*\).*/\1/p' | head -n 1)
+if [ -z "$have_val" ]; then
+    log skip reason=no_chain
+    exit 0
+fi
+have_val=$(printf '0x%08x' "$have_val")
+
+[ "$live_val" = "$have_val" ] && exit 0
+
+# 3. 不一致 → 用当前探测重生成，只取 nft 那一份
+log drift disk=$have_val live=${live_val}
+tmp=$(mktemp -d /tmp/dert-nft-mark.XXXXXX) || { log fail reason=mktemp; exit 1; }
+trap 'rm -rf "$tmp"' EXIT
+
+if ! python3 "$LIB/netgen.py" --stage "$tmp" >/dev/null 2>"$tmp/err"; then
+    log fail reason=regen err="$(tail -n 1 "$tmp/err" 2>/dev/null)"
+    exit 1
+fi
+new_val=$(sed -n '/chain dns_bypass/,/^  }/p' "$tmp/etc/nftables.d/dert-base.nft" \
+    | sed -n 's/.*meta mark set \(0x[0-9a-fA-F]*\).*/\1/p' | head -n 1)
+if [ "$new_val" != "$live_val" ]; then
+    # 重生成的结果与内核不一致，说明探测链路本身有问题——宁可不写，也不要
+    # 把一份「自己都解释不了」的规则盖上去。
+    log fail reason=mismatch gen=$new_val live=${live_val}
+    exit 1
+fi
+
+cp "$tmp/etc/nftables.d/dert-base.nft" "$NFT_FILE.new.$$" || { log fail reason=cp; exit 1; }
+chmod 644 "$NFT_FILE.new.$$"
+mv -f "$NFT_FILE.new.$$" "$NFT_FILE" || { log fail reason=mv; exit 1; }
+
+if ! nft -f "$NFT_FILE"; then
+    log fail reason=nft_apply
+    exit 1
+fi
+"$LIB/wan-addr-sync" >/dev/null 2>&1 || log fail reason=wan_addr_sync
+
+log fixed from=$have_val to=$new_val
+exit 0

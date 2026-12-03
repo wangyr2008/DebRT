@@ -7,6 +7,75 @@
 
 ## [Unreleased]
 
+## [0.1.147] - 2026-12-03
+
+> sing-box **1.14.7** 把 auto_redirect 的默认 mark **退回低位**（只有 1.14.5/1.14.6
+> 在高位），「≥1.14.5 就是高位」的判据从此判反。本版不再用版本表猜 mark，改成
+> 「观测 → 持久化 → 对账」：运行中读 `ip rule` 并落盘，开机用落盘值，sing-box
+> 每次启动后比对盘上 nft 与内核，不一致自动重生成。
+
+### Added
+
+- **`priv/nft-mark-sync` + `systemd/sing-box.service.d/30-dert-nft-mark-sync.conf`**
+  （`ExecStartPost`）：有界等 `ip rule` 的 9000 规则出现 → 读活 OutputMark →
+  与 `/etc/nftables.d/dert-base.nft` 里 `dns_bypass` 打的值比对 → 不一致才用当前
+  探测重生成并 `nft -f` + `wan-addr-sync`。**mark 只在 sing-box 重启时变化**，
+  所以「启动后对一次账」能闭合整条漂移链，且不需要任何版本号知识。
+  不取 apply 锁（`apply-all` 可能在重启 sing-box 时持锁等待本钩子返回，取锁会死锁），
+  写盘用临时文件 + `mv` 原子替换；重生成结果若与内核不一致则放弃部署并记日志。
+  日志：`journalctl -t dert-nft-mark`（`event=drift|fixed|skip|fail`）。
+
+- **`/var/lib/dert/singbox-marks.json`**：DebRT 自己的观测状态文件（**不是 sing-box
+  的配置**，sing-box 不读不写，也不进备份包）。记 `input` / `output` / `singbox`
+  版本 / `source` / `observed_at`。开机时 sing-box 还没起来，用它生成 nft——
+  比版本表可靠得多。文件坏了/丢了只是少一层记忆，回落到版本区间，钩子会重新观测。
+
+- **health 新增只读检查 `nft:dns_bypass_mark`**：盘上 nft 的 mark ≠ 活 ip rule 的
+  OutputMark 时面板标红。这是唯一能在面板上看见这个**静默**故障的地方
+  （故障期间所有服务都是 active）。
+
+- **`netgen.py --print-marks`**：打印当前生效的 `(input, output)` 与持久化记录，
+  排查「为什么这次生成打的是这个值」用。
+
+### Fixed
+
+- **版本判据改成区间**：高位**只属于** 1.14.5 / 1.14.6；1.14.7 起（含未知版本、
+  取不到版本）一律 LEGACY。原来 `ver >= (1,14,5) → HIGH` 在 1.14.7 上判反，
+  会产出 `0x08000000`——不命中 `fwmark 0x2024/0x2025`，反被 32768 的反向规则
+  送进 tun。
+
+- **默认兜底从 HIGH 翻成 LEGACY**：1.14.7 是当前稳定版，且与 ≤1.14.4 同值，
+  猜错这一侧的时代价更小。
+
+- **`config.json` 的 `auto_redirect_input_mark` / `auto_redirect_output_mark` 纳入
+  取值链**（1.14.5 起是公开配置项）：sub-store 若显式写死就以它为准。**只读**，
+  该文件仍归 sub-store。
+
+- **health 两条长期误报的检查（真机 2026-12-03 实测）**：v0.1.64 起 DNS 分流改用
+  `redirect to :5353`（目标地址由内核按入接口选，前缀变了不用改表），但
+  `nft:dert_dns_rules` 仍在数 `dnat ip` 行（永远 0 条）、`nft:v6_target` 仍在找
+  `dnat ip6 to [GUA]`（永远没有）。结果是面板**长期**显示「部分异常」——真正的问题
+  （比如 mark 漂移）反而被淹掉。前者改为数 `redirect to :5353`（正常 3 条：白名单
+  1 + 本机 127.0.0.1 / ::1 各 1），后者删除（前缀相关的唯一不变量
+  `ipv6:lan_wan_prefix` 保留）。
+
+- **变量后紧跟全角标点会让 bash 把多字节字符吞进变量名**：`"… $live_val，"` 被
+  解析成变量 `live_val\xef…`，`set -u` 下直接 unbound variable。只在「真出现
+  漂移」的日志行上触发——恰好是最需要它工作的那条路径。已加花括号，由
+  `tests/test_nft_mark_sync.py` 覆盖。
+
+### 说明
+
+- 真机 2026-12-03：sing-box 1.14.7 于 10:51:39 重启，盘上 nft 还是 11-29 生成的
+  `0x08000000`，`dig google.com @192.168.10.1` = `198.19.0.45`（fakeip），baidu 正常
+  ——「只坏一半」，12 分钟无人发现。成因是收敛只比「生成物 vs 盘上文件」，
+  两边自洽、只有内核里的 ip rule 变了。本版落地后同类漂移在启动后 1 秒内自愈。
+- 为什么不用 `exclude_uid`：sing-tun 的 auto_redirect nft 层只处理 `include_uid`，
+  没有 `exclude_uid` 规则；dnsmasq 的 53 包在 nft 的 dstnat 层就被 DNAT 走了，
+  到不了 tun 栈。为什么不用自有 mark：sing-box 的 nft output 链会给「未被识别」的
+  本机流量无条件改写 InputMark，自有 mark 会被覆盖。
+- 兼容矩阵：≤1.14.4、1.14.5/1.14.6、≥1.14.7 三套都可用；升级/降级后由对账钩子
+  自动跟随，不需要改代码。
 ## [0.1.146] - 2026-12-01
 
 > PD 换前缀后 dnsmasq 的 v6 监听停在旧 GUA 上——只有重启进程才能改绑。

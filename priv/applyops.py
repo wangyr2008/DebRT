@@ -330,6 +330,14 @@ ExecStartPost=+/usr/local/lib/dert/dns-split-sync
 ExecStopPost=+/usr/local/lib/dert/dns-split-teardown
 """
 
+D30 = """# 由 DebRT 安装/收敛自动维护：sing-box 启动后校准 dns_bypass 的 mark（v0.1.147）
+# OutputMark 随内核版本漂移（≤1.14.4 与 ≥1.14.7=0x2024，1.14.5/1.14.6=0x08000000）；
+# 升级二进制后重启，内核 ip rule 换了、盘上 nft 没换，收敛又判「无漂移」——
+# 不对账就会让 dnsmasq 的上游查询落进 tun0 变成 fakeip（真机 2026-12-03）。
+[Service]
+ExecStartPost=+/usr/local/lib/dert/nft-mark-sync
+"""
+
 
 # DebRT 自己的 systemd 单元白名单：(单元名, 是否应开机自启)。
 #
@@ -442,7 +450,8 @@ def maintain_singbox_dropin():
     os.makedirs(d, exist_ok=True)
     changed = False
     pairs = ((d + "/10-dert-wait-wan.conf", D10, "wait-wan", "WAN 就绪"),
-             (d + "/20-dert-dns-split.conf", D20, "dns-split", "DNS 分流"))
+             (d + "/20-dert-dns-split.conf", D20, "dns-split", "DNS 分流"),
+             (d + "/30-dert-nft-mark-sync.conf", D30, "nft-mark-sync", "mark 对账"))
     for path, body, name, what in pairs:
         if os.path.isfile(path):
             continue

@@ -209,6 +209,8 @@ if systemctl list-unit-files sing-box.service >/dev/null 2>&1; then
   # DNS 分流：启动前生成 00-dert-dns.json、启动后派生 nft 表、停止时删表
   install -m 644 "$SRC_DIR/systemd/sing-box.service.d/20-dert-dns-split.conf" \
     /etc/systemd/system/sing-box.service.d/20-dert-dns-split.conf
+  install -m 644 "$SRC_DIR/systemd/sing-box.service.d/30-dert-nft-mark-sync.conf" \
+    /etc/systemd/system/sing-box.service.d/30-dert-nft-mark-sync.conf
   c_info "检测到 sing-box：已安装 WAN 就绪 + DNS 分流 drop-in"
 fi
 # singbox-cleanup 单元/脚本无条件安装（幂等无害；后装 sing-box 的用户由 converge 补 drop-in）
@@ -219,6 +221,9 @@ install -m 644 "$SRC_DIR/systemd/dert-singbox-cleanup.service" /etc/systemd/syst
 install -m 755 "$SRC_DIR/priv/dns-split-prepare"  "$LIB_DIR/dns-split-prepare"
 install -m 755 "$SRC_DIR/priv/dns-split-sync"     "$LIB_DIR/dns-split-sync"
 install -m 755 "$SRC_DIR/priv/dns-split-teardown" "$LIB_DIR/dns-split-teardown"
+# sing-box 启动后的 mark 对账（v0.1.147）：OutputMark 随内核版本漂移，盘上 nft
+# 不会自己跟着变——不一致时重生成重载，见 priv/nft-mark-sync
+install -m 755 "$SRC_DIR/priv/nft-mark-sync"      "$LIB_DIR/nft-mark-sync"
 # 接管网口：清理 ifupdown/dhcpcd 残留——否则 dhcpcd 会在网桥端口上跑 DHCP 客户端、
 # 覆写 /etc/resolv.conf、留下指向 link-local 的死默认路由（真机首装实测）
 if [ -f /etc/network/interfaces ] && [ -f "$ETC_DIR/config.json" ]; then

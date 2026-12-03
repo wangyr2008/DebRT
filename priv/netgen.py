@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 
 # 数据路径跟随 DERT_FSROOT 测试缝（v0.1.87）：未设时与生产路径逐字符相同。
 # 加这个是为了让"生成 → 预检 → 部署"整条流水线能在临时根里真跑一遍，
@@ -35,30 +36,40 @@ ULA_PREFIX = "fda1:9e3a:8b7f"   # DebRT 固定默认 ULA（见 COEXISTENCE.md，
 PPPOE_MTU = 1492
 
 # ---------------------------------------------------------------------------
-# sing-box auto_redirect 的 mark 适配（v0.1.144）。
+# sing-box auto_redirect 的 mark 适配（v0.1.144；v0.1.147 改成「观测—持久化—对账」）。
 #
-# 背景：sing-tun 的 auto_redirect 内部 mark 是**编译进二进制的常量**，且 sing-box
-# 1.14.5 起整体挪到了高位（sing-tun cbdec1b "Fix auto-redirect marks clashing
-# with other programs"；1.14.4 依赖 040db71fcd33=旧值，1.14.5/1.14.6 依赖
-# adc31e26d330=新值，go.mod 实证）：
-#   ≤ 1.14.4: Input=0x2023  Output=0x2024  Reset=0x2025
-#   ≥ 1.14.5: Input=0x04000000  Output=0x08000000  Reset=0x10000000
-# DebRT 有两处「借用」这些语义——写死任何一套，另一套 sing-box 上就是全网
-# DNS 被 hijack 成 fakeip（真机 2026-11-29：升 1.14.6 后 dnsmasq 上游查询落进
-# tun0，google.com 全网解析成 fc00::90）：
-#   · dns_bypass：给本机 DNS 打 OutputMark，借 ip rule 9000 走 main 表（P3-19）；
-#   · flowlog 的 "tun" 分类：InputMark 标记的包会进 tun0。
-# 所以按三层探测取真值，取不到时默认新方案（≥1.14.5 是现在的主流）：
-#   1. 活 ip rule：sing-tun auto_route 装的 9000/9001 规则里就带着真值
-#      （`fwmark 0x8000000/0x1c000000 goto 9002` / `fwmark 0x4000000 lookup 2022`），
-#      运行中的 sing-box 是绝对真值；
-#   2. `sing-box version` ≥ 1.14.5 → 新方案（sing-box 停着时也能判）；
-#   3. 默认新方案。
+# 背景：sing-tun 的 auto_redirect 内部 mark 随版本漂移，**来回漂过两次**：
+#   ≤ 1.14.4   : Input=0x2023  Output=0x2024  Reset=0x2025   ip rule 无掩码
+#   1.14.5–.6  : Input=0x04000000 Output=0x08000000 Reset=0x10000000
+#                （sing-tun cbdec1b「mark 与别的程序撞车」挪到 bit26–28，掩码 0x1c000000）
+#   ≥ 1.14.7   : 回到 0x2023/0x2024/0x2025（sing-tun e2a9a87 又撤回去，掩码现算 0x2025）
+# 「新版本 = 高位」这个直觉从 1.14.7 起就不成立，**版本表不是机制**——它每来一个
+# 新内核就要改一次代码，而且已经判错过一次（真机 2026-12-03：1.14.7 重启后
+# dns_bypass 仍打 0x08000000，不命中 `fwmark 0x2024/0x2025`，反被 32768 的反向
+# 规则送进 tun，`dig google.com @192.168.10.1` = 198.19.0.45）。
+#
+# 现在的机制是「观测 → 持久化 → 对账」，原则是**不预测、只观测**：
+#   1. 观测：`ip rule` 里 sing-tun auto_route 装的 9000/9001 规则带着真值
+#      （`fwmark 0x2024/0x2025 goto 9002` / `fwmark 0x2023 lookup 2022`），
+#      运行中的 sing-box 是绝对真值；观测到就顺手写进 MARKS_STATE。
+#   2. 持久化：/var/lib/dert/singbox-marks.json 是 **DebRT 自己的状态文件**
+#      （不是 sing-box 的配置，sing-box 不读不写），记「这个二进制上次装出来的
+#      值 + 版本 + 来源 + 时间」。开机/停机时生成 nft 用它，比版本表可靠得多。
+#   3. 对账：sing-box 启动后由 priv/nft-mark-sync 比对盘上 nft 与活 ip rule，
+#      不一致才重生成重载。mark 只在重启时变，所以这条钩子能闭合整条漂移链。
+# 生成时的取值顺序（越靠前越硬）：
+#   ① 活 ip rule；② config.json 显式写的 auto_redirect_*_mark（1.14.5+ 是公开
+#   配置项，sub-store 若写死就以它为准，DebRT 只读）；③ 持久化的观测值；
+#   ④ 版本区间（**仅首次见面**：只有 1.14.5/1.14.6 是高位，其余一律 LEGACY）；
+#   ⑤ 兜底 LEGACY。
+# 版本号从「判据」降级为「第一次见面时的礼貌猜测」：跑过一次之后就用不上了。
 # nft 文本统一补零到 8 位十六进制（0x2023 → 0x00002023），与既有产物风格一致。
 # 进程内缓存一份：flowops 开关一次只探测一次；mark 只随 sing-box **重启**变化，
 # 而本模块的消费方（netgen CLI / flowops CLI）都是短命进程，不会跨重启存活。
-MARKS_LEGACY = ("0x00002023", "0x00002024")   # (InputMark, OutputMark)  sing-box ≤ 1.14.4
-MARKS_HIGH = ("0x04000000", "0x08000000")     # (InputMark, OutputMark)  sing-box ≥ 1.14.5
+MARKS_LEGACY = ("0x00002023", "0x00002024")   # (Input, Output)  ≤1.14.4 与 ≥1.14.7
+MARKS_HIGH = ("0x04000000", "0x08000000")     # (Input, Output)  仅 1.14.5 / 1.14.6
+SINGBOX_CONFIG = _FS + "/etc/sing-box/config.json"
+MARKS_STATE = _FS + "/var/lib/dert/singbox-marks.json"
 _MARKS_CACHE = None
 
 
@@ -102,25 +113,123 @@ def _singbox_version_tuple():
         return None
 
 
+def _norm_mark(v):
+    """配置/状态里的 mark（"0x2024" / 8195）→ 8 位十六进制；不合法抛 ValueError。"""
+    if isinstance(v, bool):
+        raise ValueError("bool 不是 mark")
+    if isinstance(v, int):
+        return "0x%08x" % v
+    s = str(v).strip()
+    return _pad_mark(s if s.lower().startswith("0x") else "0x" + s)
+
+
+def parse_marks_from_config(path=None):
+    """从 sing-box config.json 的 tun.auto_redirect_*_mark 取 (Input, Output)。
+
+    1.14.5 起这两个键是公开配置项（option/tun.go）。sub-store 若显式写死，它比
+    版本判代更硬：配置怎么写，二进制就怎么用。没写 / 读不到 / 值不合法一律返回
+    None，由调用方继续往下兜。**只读**——这个文件归 sub-store，DebRT 永不写。
+    """
+    try:
+        cfg = load_json(path or SINGBOX_CONFIG)
+    except Exception:
+        return None
+    for ib in cfg.get("inbounds") or []:
+        if not isinstance(ib, dict) or ib.get("type") != "tun":
+            continue
+        try:
+            return (_norm_mark(ib["auto_redirect_input_mark"]),
+                    _norm_mark(ib["auto_redirect_output_mark"]))
+        except (KeyError, TypeError, ValueError):
+            return None
+    return None
+
+
+def marks_for_version(ver):
+    """按 `sing-box version` 判代。**高位只属于 1.14.5 / 1.14.6**。
+
+    1.14.7 的 sing-tun e2a9a87 把默认值退回 0x2023/0x2024，所以
+    「≥1.14.5 就是高位」从 1.14.7 起是错的。未知版本一律按 LEGACY：1.14.7 是
+    当前稳定版，≤1.14.4 也是同一套值，猜错这一侧的时代价更小。
+    这个函数只在「从没观测过、config 也没写」的冷启动用一次，不是主判据。
+    """
+    if ver is None:
+        return MARKS_LEGACY
+    if (1, 14, 5) <= ver < (1, 14, 7):
+        return MARKS_HIGH
+    return MARKS_LEGACY
+
+
+def load_observed_marks(path=None):
+    """读上次观测到的 (Input, Output)。读不到/坏文件返回 (None, None)。"""
+    try:
+        d = load_json(path or MARKS_STATE)
+    except Exception:
+        return None, None
+    if not isinstance(d, dict):
+        return None, None
+    try:
+        return (_norm_mark(d["input"]), _norm_mark(d["output"])), d
+    except (KeyError, TypeError, ValueError):
+        return None, None
+
+
+def save_observed_marks(marks, source, ver=None, path=None):
+    """把观测到的真值落盘（原子写）。失败只记日志，绝不影响生成流程。
+
+    这是**加速器不是依赖**：丢了就回落到版本区间，下次 sing-box 启动时钩子会
+    重新观测。schema 留版本号，以后加字段（掩码、reset mark）不用改读取逻辑。
+    """
+    p = path or MARKS_STATE
+    body = {
+        "schema": 1,
+        "input": marks[0],
+        "output": marks[1],
+        "singbox": ("%d.%d.%d" % ver) if ver else None,
+        "source": source,
+        "observed_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp." + os.urandom(3).hex()
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(body, f, ensure_ascii=False)
+            f.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, p)
+        return True
+    except OSError:
+        return False
+
+
 def detect_singbox_marks():
-    """探测 sing-box 当前生效的 (InputMark, OutputMark)。三层兜底见常量区注释。"""
+    """探测 sing-box 当前生效的 (InputMark, OutputMark)。取值顺序见常量区注释。"""
     global _MARKS_CACHE
     if _MARKS_CACHE:
         return _MARKS_CACHE
+    got = None
+    source = None
     try:
         p = subprocess.run(["ip", "rule", "show"], capture_output=True,
                            text=True, timeout=10)
         got = parse_marks_from_iprules(p.stdout or "")
+        if got:
+            source = "iprule"
     except Exception:
         got = None
     if not got:
+        got = parse_marks_from_config()
+        source = "config" if got else None
+    if not got:
+        got, _meta = load_observed_marks()
+        source = "observed" if got else None
+    if not got:
         ver = _singbox_version_tuple()
-        if ver and ver >= (1, 14, 5):
-            got = MARKS_HIGH
-        elif ver:
-            got = MARKS_LEGACY
-        else:
-            got = MARKS_HIGH
+        got = marks_for_version(ver)
+        source = "version" if ver else "default"
+    if source == "iprule":
+        # 观测到真值就顺手记下来——下次开机 sing-box 还没起来时靠它。
+        save_observed_marks(got, "iprule", _singbox_version_tuple())
     _MARKS_CACHE = got
     return got
 
@@ -725,7 +834,8 @@ def gen_nft(cfg, marks=None):
         "  # 标记借用 sing-box 自己的 OutputMark（语义=「本进程发出的流量，走 main 表」）：",
         "  # 它是唯一在 output / output_prematch / prerouting 各链都无条件 return 的值，",
         "  # 也是 ip rule 9000 唯一放行到 main 表的值。**这个值随 sing-box 版本漂移**",
-        "  # （≤1.14.4=0x2024，≥1.14.5=0x08000000，sing-tun cbdec1b），写死任何一套，",
+        "  # （≤1.14.4 与 ≥1.14.7=0x2024，只有 1.14.5/1.14.6=0x08000000；sing-tun",
+        "  #  cbdec1b 挪高位、e2a9a87 又挪回来），写死任何一套，",
         "  # 另一套上就是全网 DNS fakeip 化（真机 2026-11-29 实录）——由",
         "  # detect_singbox_marks 运行时探测，netgen 每次生成都取当前真值。",
         "  #",
@@ -990,6 +1100,17 @@ def schema_check(cfg):
 
 def main():
     global CONFIG_PATH
+    # --print-marks：只打印当前生效的 (input, output) 与来源，不生成任何配置
+    # 文件（读到活 ip rule 时会顺带更新观测缓存）。给 nft-mark-sync 钩子和排查用
+    # ——「为什么这次生成打的是这个值」一看便知。
+    if "--print-marks" in sys.argv:
+        inp, out = detect_singbox_marks()
+        _m, meta = load_observed_marks()
+        print(json.dumps({
+            "input": inp, "output": out,
+            "observed": meta if isinstance(meta, dict) else None,
+        }, ensure_ascii=False))
+        return
     # --config PATH：让 backup-restore 能在落盘前预检暂存配置（P3-12）
     if "--config" in sys.argv:
         CONFIG_PATH = sys.argv[sys.argv.index("--config") + 1]
@@ -1020,8 +1141,9 @@ def main():
         mode = "stage"
         stage = sys.argv[sys.argv.index("--stage") + 1]
 
-    # sing-box mark 方案（v0.1.144）：缺省 auto=运行时探测（真机正确、干净环境
-    # 落到新方案兜底）；tests / 手动复查可显式 legacy|high 固定产物。
+    # sing-box mark 方案（v0.1.144）：缺省 auto=运行时探测（活 ip rule → config
+    # → 持久化观测值 → 版本区间 → LEGACY）；tests / 手动复查可显式 legacy|high
+    # 固定产物（high 只对应 1.14.5/1.14.6）。
     marks = None
     if "--singbox-marks" in sys.argv:
         v = sys.argv[sys.argv.index("--singbox-marks") + 1]

@@ -46,6 +46,7 @@ rm -f /etc/sudoers.d/dert /etc/sysctl.d/70-dert.conf /etc/modules-load.d/dert.co
       /etc/systemd/system/dnsmasq.service.d/10-dert-restart.conf \
       /etc/systemd/system/sing-box.service.d/10-dert-wait-wan.conf \
       /etc/systemd/system/sing-box.service.d/20-dert-dns-split.conf \
+      /etc/systemd/system/sing-box.service.d/30-dert-nft-mark-sync.conf \
       /etc/networkd-dispatcher/routable.d/70-dert-dns /etc/networkd-dispatcher/routable.d/80-dert-cake \
       /etc/networkd-dispatcher/routable.d/75-dert-pppoe-hotplug \
       /etc/networkd-dispatcher/routable.d/90-dert-lan-prefix \
@@ -66,6 +67,10 @@ rm -f /etc/systemd/network/30-*.network 2>/dev/null || true
 rm -f /etc/systemd/network/20-lan.network.d/90-retired-prefixes.conf 2>/dev/null || true
 rmdir /etc/systemd/network/20-lan.network.d 2>/dev/null || true
 rm -f /var/lib/dert/retired-prefixes 2>/dev/null || true
+# v0.1.147：sing-box mark 的观测缓存（机器相关，不是用户配置）。留着会在
+# 换机/重装后让第一份 nft 用到别的机器上的值——虽然启动后对账会纠正，
+# 但没必要让它错一次。
+rm -f /var/lib/dert/singbox-marks.json 2>/dev/null || true
 # DNS 分流表：把客户端 DNS DNAT 到 tun 的地址，卸载后没人监听，必须清掉
 nft delete table inet dert_dns 2>/dev/null || true
 # sb.sh 与其 cron 由 DebRT 下发，一并移除；sing-box 服务本体与 /etc/sing-box 保留运行

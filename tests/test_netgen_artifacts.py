@@ -3,7 +3,10 @@
 这些断言在重构（改结构、改语言、改文件划分）后应当依然成立，
 只要生成出来的配置语义没变。
 """
+import json
+import os
 import re
+import tempfile
 import unittest
 
 import support
@@ -210,17 +213,78 @@ class TestNftBase(unittest.TestCase):
         self.assertIn("chain wan_in", self.body)
         self.assertIn("drop", self.body)
 
-    def test_dns_bypass_marks_default_is_high(self):
-        # dnsmasq 的上游查询必须打 sing-box 的 OutputMark 借 ip rule 9000 走
-        # main 表，否则被 hijack 成 fakeip。默认（干净环境探测兜底）= 新方案
-        # （≥1.14.5：sing-tun cbdec1b 把 mark 挪到高位）。
+    def test_dns_bypass_marks_default_is_legacy(self):
+        # 干净环境（无 ip rule / 无 config / 无 sing-box）落 LEGACY。
+        # 1.14.7 的 sing-tun e2a9a87 把默认值从 0x04000000 系列退回 0x2023/0x2024，
+        # 所以「新版本 = 高位」不成立；默认猜低位，因为当前稳定版就是低位。
         self.assertIn("chain dns_bypass", self.body)
-        self.assertIn("meta mark set 0x08000000", self.body)
+        self.assertIn("meta mark set 0x00002024", self.body)
 
     def test_dns_bypass_marks_legacy_explicit(self):
         # ≤1.14.4 的旧 OutputMark：显式传 legacy 时产物打旧值——两套 sing-box 都要能用
         body = self.ng.gen_nft(support.pppoe_config(), marks=self.ng.MARKS_LEGACY)
         self.assertIn("meta mark set 0x00002024", body)
+
+    def test_marks_for_version(self):
+        # 高位**只属于** 1.14.5/1.14.6。1.14.7 已回退（真机 2026-12-03 判反过），
+        # 1.15 未知——未知一律 LEGACY，因为当前稳定版与 ≤1.14.4 都是这一套。
+        ng = self.ng
+        self.assertEqual(ng.marks_for_version((1, 14, 4)), ng.MARKS_LEGACY)
+        self.assertEqual(ng.marks_for_version((1, 14, 5)), ng.MARKS_HIGH)
+        self.assertEqual(ng.marks_for_version((1, 14, 6)), ng.MARKS_HIGH)
+        self.assertEqual(ng.marks_for_version((1, 14, 7)), ng.MARKS_LEGACY)
+        self.assertEqual(ng.marks_for_version((1, 15, 0)), ng.MARKS_LEGACY)
+        self.assertEqual(ng.marks_for_version(None), ng.MARKS_LEGACY)
+
+    def test_parse_marks_from_config(self):
+        # sub-store 若显式写死 auto_redirect_*_mark，它比版本判代更硬
+        ng = self.ng
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "config.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"inbounds": [{"type": "tun",
+                                         "auto_redirect_input_mark": "0x2023",
+                                         "auto_redirect_output_mark": "0x2024"}]}, f)
+            self.assertEqual(ng.parse_marks_from_config(p),
+                             ("0x00002023", "0x00002024"))
+            # 默认模板没写这两个键 → None，继续往下兜
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"inbounds": [{"type": "tun"}]}, f)
+            self.assertIsNone(ng.parse_marks_from_config(p))
+            # 文件不存在 / 坏 JSON → None，不抛
+            self.assertIsNone(ng.parse_marks_from_config(os.path.join(td, "nope.json")))
+
+    def test_observed_marks_roundtrip(self):
+        # 持久化的是「这个二进制上次装出来的值」——开机时 sing-box 还没起来，
+        # 就靠它，而不是靠版本表猜。
+        ng = self.ng
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "marks.json")
+            self.assertTrue(ng.save_observed_marks(ng.MARKS_LEGACY, "iprule",
+                                                   (1, 14, 7), path=p))
+            marks, meta = ng.load_observed_marks(p)
+            self.assertEqual(marks, ng.MARKS_LEGACY)
+            self.assertEqual(meta["source"], "iprule")
+            self.assertEqual(meta["singbox"], "1.14.7")
+            # 坏文件 → (None, None)：调用方继续往下兜，不崩
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("{")
+            self.assertEqual(ng.load_observed_marks(p), (None, None))
+
+    def test_detect_prefers_observed_when_not_running(self):
+        # 没有活 ip rule、config 也没写时，用上次观测到的值（而不是版本表）
+        ng = self.ng
+        with tempfile.TemporaryDirectory() as td:
+            state = os.path.join(td, "marks.json")
+            ng.save_observed_marks(ng.MARKS_HIGH, "iprule", (1, 14, 6), path=state)
+            saved = (ng.MARKS_STATE, ng.SINGBOX_CONFIG, ng._MARKS_CACHE)
+            ng.MARKS_STATE = state
+            ng.SINGBOX_CONFIG = os.path.join(td, "absent.json")
+            ng._MARKS_CACHE = None
+            try:
+                self.assertEqual(ng.detect_singbox_marks(), ng.MARKS_HIGH)
+            finally:
+                ng.MARKS_STATE, ng.SINGBOX_CONFIG, ng._MARKS_CACHE = saved
 
     def test_parse_marks_from_iprules(self):
         # 运行中 sing-box 的绝对真值就在 auto_route 的 ip rule 里（两套方案同构）

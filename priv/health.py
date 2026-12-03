@@ -63,15 +63,67 @@ def failed_units(checks):
 def nft_checks(checks):
     """分流表存在且规则数正确。
 
-    规则数必须正好 4：`nft -f` 里直接写 table 定义对已存在的表是**追加**而非
-    替换（真机曾堆到 20 条），所以条数本身就是个回归信号。
+    v0.1.64 起分流用 `redirect to :5353`（目标地址由内核按入接口选，前缀变了
+    不用改表），正常是 3 条：pre 链的白名单 1 条 + out 链的 127.0.0.1 / ::1 各 1 条。
+    条数仍是回归信号——`nft -f` 对已存在的表是**追加**而非替换（真机曾堆到 20 条）。
     """
     rc, out = run(["nft", "list", "table", "inet", "dert_dns"])
     if rc != 0:
         check(checks, "nft:dert_dns", False, "表不存在（DNS 分流未生效）")
         return
-    n = sum(1 for l in out.splitlines() if "dnat ip" in l)
-    check(checks, "nft:dert_dns_rules", n == 4, f"{n} 条（应为 4）")
+    n = sum(1 for l in out.splitlines() if "redirect to :5353" in l)
+    check(checks, "nft:dert_dns_rules", n == 3, f"{n} 条（应为 3）")
+
+
+def mark_checks(checks):
+    """盘上 dert-base.nft 的 dns_bypass mark 必须等于内核里 ip rule 9000 的 OutputMark。
+
+    覆盖一个**静默**故障：sing-box 升级后重启，内核的 mark 换了、盘上的 nft 没换，
+    收敛又因「生成物与盘上文件一致」提前返回——dnsmasq 的上游查询落进 tun0 被
+    hijack 成 fakeip，非白名单设备的外网域名全断，而所有服务都是 active
+    （真机 2026-12-03）。健康检查是唯一能在面板上看见它的地方。
+
+    两端任一缺失就跳过（不是故障）：sing-box 没跑时内核里没有 9000 规则；新装机
+    器上还没有 dert-base.nft。只读，不改任何东西。
+    """
+    have = ""
+    try:
+        with open(_FS + "/etc/nftables.d/dert-base.nft", encoding="utf-8") as f:
+            in_chain = False
+            for line in f:
+                if "chain dns_bypass" in line:
+                    in_chain = True
+                    continue
+                if in_chain and "meta mark set" in line:
+                    parts = line.split()
+                    if "set" in parts:
+                        have = parts[parts.index("set") + 1]
+                        break
+                if in_chain and line.strip() == "}":
+                    break
+    except OSError:
+        return
+    rc, out = run(["ip", "rule", "show"])
+    live = ""
+    if rc == 0:
+        for line in (out or "").splitlines():
+            if not line.startswith("9000:"):
+                continue
+            parts = line.split()
+            if "fwmark" in parts:
+                live = parts[parts.index("fwmark") + 1].split("/")[0]
+                break
+    if not have or not live:
+        check(checks, "nft:dns_bypass_mark", True, "跳过（sing-box 未运行或文件缺失）")
+        return
+    try:
+        same = int(have, 16) == int(live, 16)
+    except ValueError:
+        same = False
+    check(checks, "nft:dns_bypass_mark", same,
+          "一致 %s" % have if same else
+          "盘上 %s ≠ 内核 %s：dnsmasq 上游会被 hijack 成 fakeip，执行一次收敛"
+          % (have, live))
 
 
 def prefix_checks(checks):
@@ -115,17 +167,10 @@ def prefix_checks(checks):
               f"LAN 与 WAN 同前缀 {gua}/64（发往客户端的包会被送到 ppp0）"
               if same else "不同前缀")
 
-    rc, tbl = run(["nft", "list", "table", "inet", "dert_dns"])
-    targets = set()
-    for line in tbl.splitlines():
-        if "dnat ip6 to" in line:
-            seg = line.split("dnat ip6 to", 1)[1].strip()
-            targets.add(seg.strip("[]").split("]")[0])
-    if not targets:
-        check(checks, "nft:v6_target", False, "分流表里没有 v6 目标")
-        return
-    check(checks, "nft:v6_target", targets == {gua},
-          f"表={sorted(targets)} 当前={gua}")
+    # v0.1.64 起分流表用 `redirect to :5353` 而不是 `dnat ip6 to [<LAN GUA>]:5353`
+    # ——目标地址由内核按入接口选，前缀变了也不用改表。原来的 `nft:v6_target`
+    # 检查（表里的 v6 目标必须等于当前 GUA）因此永远找不到目标、长期误报，
+    # 已于 v0.1.147 删除；「白名单 DNS 确实指向 5353」由 nft_checks 的条数覆盖。
 
 
 def dns_checks(checks):
@@ -194,6 +239,7 @@ def main(argv=None):
     service_checks(checks)
     failed_units(checks)
     nft_checks(checks)
+    mark_checks(checks)
     prefix_checks(checks)
     dns_checks(checks)
     state_checks(checks)
