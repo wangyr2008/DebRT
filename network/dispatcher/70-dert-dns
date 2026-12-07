@@ -7,13 +7,16 @@ set -u
 # 但手工调试时不带参数也不该因 -u 直接退出
 IFACE="${1:-}"
 STATE="${2:-}"
-RUNDIR="/run/dert-dns"
+# 测试缝（与 dns-split-sync 一致）：未设 DERT_FSROOT 时与生产路径逐字相同
+FSROOT="${DERT_FSROOT:-}"
+RUNDIR="${FSROOT}/run/dert-dns"
 CONF="${RUNDIR}/upstream.conf"
+CFG="${FSROOT}/etc/dert/config.json"
 
-IS_WAN=$(python3 - "$IFACE" <<'PYEOF'
+IS_WAN=$(python3 - "$IFACE" "$CFG" <<'PYEOF'
 import json, sys
 try:
-    cfg = json.load(open("/etc/dert/config.json"))
+    cfg = json.load(open(sys.argv[2]))
     wans = [p["name"] for p in cfg.get("ports", []) if p.get("wan")]
     # R-02：PPPoE 下 ppp0 才是真正的 WAN 承载口，物理口只是二层链路
     # （v0.1.41 起 IPv6 也走 ppp0 的 DHCPv6，其 DNS 必须能被这里认到）
@@ -40,11 +43,28 @@ case "$STATE" in
     exit 0 ;;
 esac
 
-IDX=$(cat "/sys/class/net/$IFACE/ifindex" 2>/dev/null) || exit 0
+IDX=$(cat "${FSROOT}/sys/class/net/$IFACE/ifindex" 2>/dev/null) || exit 0
 # A-09：改读 links/$IDX——其 DNS= 一行同时含 DHCPv4 与 RA/RDNSS/DHCPv6 学到的地址；
 # 此前只读 leases/$IDX（纯 DHCPv4），RA 下发的 IPv6 上游永不生效（真机实录）
-SRC="/run/systemd/netif/links/$IDX"
+SRC="${FSROOT}/run/systemd/netif/links/$IDX"
 [ -f "$SRC" ] || exit 0
+
+# v6 上游只有在 **main 表真有 v6 默认路由** 时才可用。
+#
+# 为什么必须判：dns_bypass 给本机 DNS 打 OutputMark，靠 ip rule 9000 放行到 main
+# 表直连出网。v6 没有默认路由时，这一步是 ENETUNREACH —— 而包在打标之前已经按
+# 「not fwmark」的反向规则（32768）落到了 tun 路由上，重路由失败后**仍留在 tun**，
+# 于是进 sing-box 被 hijack-dns 返回 fakeip。dnsmasq 的 all-servers 会抢这个
+# 本地假答案（比真上游快得多），非白名单设备的外网域名就全变 198.19.x。
+# 真机 2026-12-07：关掉 IPv6（25-ppp0.network 变成 KeepConfiguration=yes 的极简
+# 形态）后 v6 上游还留在 upstream.conf 里，google/wikipedia/www.debian.org 全假。
+# 判据用「路由存在」而不是「config 里 ipv6.enabled」：前者才是包能不能出去的
+# 真值，重拨窗口里路由短暂消失时同样该退到 v4。
+if ip -6 route show default 2>/dev/null | grep -q .; then
+  V6_OK=yes
+else
+  V6_OK=no
+fi
 
 # R-02：PPPoE 的上游有两个来源——pppd ip-up.d 从 /etc/ppp/resolv.conf 抄来的 IPv4，
 # 与 networkd 在 ppp0 上经 DHCPv6 学到的 IPv6。二者必须合并：若像物理口那样全量覆盖，
@@ -59,7 +79,7 @@ case "$IFACE" in
     # 面板「DNS 服务器」一直是空的，而 /etc/ppp/resolv.conf 里两条一直都在）
     # v6 上游只有一个来源：links/$IDX 的 DNS=（networkd 在 ppp0 上经 DHCPv6 学到）。
     # 它会比 routable 事件晚到，为空时必须回退 CONF 里的旧 v6，否则重拨一次就永久丢失。
-    V4=$(grep -E '^nameserver' /etc/ppp/resolv.conf 2>/dev/null | awk '{print "server=" $2}' | sort -u)
+    V4=$(grep -E '^nameserver' "${FSROOT}/etc/ppp/resolv.conf" 2>/dev/null | awk '{print "server=" $2}' | sort -u)
     V6=$(python3 - "$SRC" <<'PYEOF'
 import sys
 for line in open(sys.argv[1]):
@@ -71,6 +91,7 @@ PYEOF
 )
     [ -n "$V4" ] || V4=$(grep -E '^server=[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$CONF" 2>/dev/null | sort -u)
     [ -n "$V6" ] || V6=$(grep -E '^server=[0-9a-fA-F]*:[0-9a-fA-F:]+$' "$CONF" 2>/dev/null | sort -u)
+    [ "$V6_OK" = "yes" ] || V6=""   # 没有 v6 默认路由 → v6 上游只会喂 fakeip
     {
       # 不写注释行：dnsmasq 的 servers-file 里 `#` 是端口分隔符
       # （server=1.2.3.4#53），整行 `# 由...` 会解析失败并导致
@@ -90,7 +111,8 @@ for line in open(sys.argv[1]):
             if d:
                 print(f"server={d}")
 PYEOF
-    } > "${CONF}.$$.tmp" 2>/dev/null
+    } | { if [ "$V6_OK" = "yes" ]; then cat; else grep -v ':' || true; fi; } \
+      > "${CONF}.$$.tmp" 2>/dev/null
     ;;
 esac
 

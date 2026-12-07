@@ -43,7 +43,15 @@ GUARDS = os.path.join(ROOT, ".github", "scripts", "test_guards.py")
 # 被安排重启的收敛必然 BUSY 退出"，而那次退出只有在真机的 systemd 上才复现
 # （本机无法在无 root 环境里跑 systemd 单元）。真机 2026-11-13 实测到过，
 # 表现是 health 的 failed_units 变红。
-STRING_ASSERT_BUDGET = 133
+# v0.1.150：133 → 138（净 +5）。0.1.148/0.1.149 的 radv 守卫（sd-radv 停机自愈、
+# 前缀钩子的 reconfigure 竞态）新增了 6 条源码断言却没同步预算，main 上的守卫
+# 从那时起一直是红的。本版把其中 1 条（P3-15 的 resolv.conf 命令匹配）改成正则
+# 断言（正则不计入预算），净 +5。
+# 这 5 条断言的对象是「跨进程时序」与「跨文件接线」：radv-guard 的 raw socket
+# 探针、timer 周期、health 检查名、--no-reload 的两个调用方。没有不跑 networkd
+# 就能验证的办法（真机才有 sd-radv），属于本项目允许保留的架构约束。
+# 标记为待行为化债务：下次动 radv / 前缀钩子时，优先做成探针脚本跑一遍断言产物。
+STRING_ASSERT_BUDGET = 138
 
 
 def count():

@@ -314,8 +314,9 @@ assert "grep ':'" in _ipup, "观察② 回归：ip-up 仍全量覆盖（会冲�
 # 一旦 CONF 丢了 v4 就再也回不来（真机 2026-11-09：CONF 只剩 v6 后，每次 ppp0 事件
 # 都只写 v6，面板「DNS 服务器」里运营商 v4 DNS 一直是空的，而 resolv.conf 里两条都在）
 # 必须匹配"命令本身"而不是路径字符串——注释里也提到过这个文件，子串匹配会假绿
-# （P3-13 的守卫第一版就这么错过一次，这里同款）
-assert "grep -E '^nameserver' /etc/ppp/resolv.conf" in _hook2, \
+# （P3-13 的守卫第一版就这么错过一次，这里同款）。v0.1.150 起路径带 DERT_FSROOT
+# 测试缝，用正则要求「同一行里既有命令又有路径」，比整串相等更抗重构。
+assert re.search(r"grep -E '\^nameserver'[^\n]*etc/ppp/resolv\.conf", _hook2), \
     "P3-15 回归：ppp* 分支没读 /etc/ppp/resolv.conf（CONF 丢 v4 后无法自愈）"
 # P3-17：ppp0 重拨时 routable 事件常早于 DHCPv6 DNS 学到，v6 上游只能从 links 取，
 # 一旦 CONF 在链路消失时被清掉就永久丢失（真机 2026-11-09 17:35：links 里两条 v6

@@ -7,6 +7,35 @@
 
 ## [Unreleased]
 
+## [0.1.150] - 2026-12-07
+
+> dnsmasq 的 IPv6 上游在「main 表没有 v6 默认路由」时**不可能成功**，而失败方式
+> 不是超时：包在打标前已按 `not fwmark` 的反向规则落到 tun 路由，重路由
+> ENETUNREACH 后仍留在 tun，进 sing-box 被 hijack 成 fakeip；dnsmasq 的
+> `all-servers` 抢这个本地假答案 → 非白名单设备的外网域名全变 198.19.x。
+
+### Fixed
+
+- **`70-dert-dns` 增加 v6 上游门控**：`ip -6 route show default` 为空时不把 v6
+  服务器写进 `upstream.conf`（ppp0 分支与物理口分支都过滤）。判据用「路由是否存在」
+  而不是 config 的 `ipv6.enabled`：前者才是包能不能出去的真值，重拨窗口里路由
+  短暂消失时同样该退到 v4。真机 2026-12-07：12-05 关掉 IPv6 后
+  `25-ppp0.network` 变成 `KeepConfiguration=yes` 的极简形态、v6 默认路由消失，
+  但 upstream.conf 里两条 v6 上游还在 → `google.com` / `wikipedia.org` /
+  `www.debian.org` 全部解析成 `198.19.0.x`，baidu 正常（典型的「只坏一半」）。
+
+- **`70-dert-dns` 加 `DERT_FSROOT` 测试缝**（与 `dns-split-sync` 一致，未设时与
+  生产路径逐字相同），新增 `tests/test_dns_upstream.py` 4 个行为用例：有 v6 默认
+  路由保留 v6、没有则只留 v4、CONF 里的旧 v6 不被「空值回退」复活、非 WAN 事件
+  不动文件。
+
+### 说明
+
+- **与 sing-box 1.14.8 无关**：1.14.8 的 sing-tun 没动 mark 默认值，真机 `ip rule`
+  仍是 `0x2024/0x2025`；`nft-mark-sync` 在 14:33:26 随重启跑过、判无漂移，盘上
+  nft / 内核 / 观测缓存三者一致。这次 fakeip 是另一条链路。
+- 该门控不影响 v6 正常时的行为：有默认路由就照旧写 v6 上游。
+
 ## [0.1.149] - 2026-12-03
 
 > systemd 257.13 的 `sd-radv` 在单次 `sendmsg` 失败时会**永久停机**
