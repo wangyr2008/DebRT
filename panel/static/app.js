@@ -1145,7 +1145,173 @@ if ($id("flow-switch")) {
 }
 
 /* ===================== 6 其他工具（sing-box / 配置 / Tailscale 托管） ===================== */
-loaders.tools = function () { loadSingbox(); loadFlow(); };
+loaders.tools = function () { loadSingbox(); loadFlow(); loadRouteCache(); };
+
+/* ---- 流量走向查询（v0.1.151）----
+   后端 priv/routecheck.py 已经把整条链路算完（DNS 服务器 → 地址 → 命中规则 →
+   出口节点），前端只做排版。判定逻辑一旦在这里再写一遍，两边迟早给出不同答案。 */
+var ROUTE_KIND = {
+  proxy:     { label: "走代理", cls: "green" },
+  direct:    { label: "直连", cls: "" },
+  bypass:    { label: "不进 sing-box · 直连", cls: "" },
+  reject:    { label: "被拒绝", cls: "red" },
+  tailscale: { label: "走 Tailscale", cls: "green" },
+  unknown:   { label: "无法判定", cls: "red" }
+};
+var ROUTE_STATE = { hit: "命中", pass: "过程", skip: "跳过", unknown: "无法判定", post: "校正" };
+
+function routeChainText(chain) {
+  return (chain || []).map(function (n) { return esc(n.tag); })
+    .join('<i class="ru-arrow">→</i>');
+}
+function routeDnsText(d) {
+  if (!d) return "—（输入是 IP，不经过 DNS）";
+  if (!d.tag) return "—";
+  /* 类型与 tag 同名时（fakeip / local / hosts）不重复写一遍 */
+  var s = esc(d.tag) + (d.type && d.type !== d.tag ? "（" + esc(d.type) + "）" : "");
+  if (d.server) s += " · " + esc(d.server);
+  if (d.detour) s += " · 经 " + esc(d.detour);
+  if (d.rule != null) s = "规则 #" + d.rule + " → " + s;
+  return s;
+}
+function routeExitText(d) {
+  /* 顶部已经给出完整链路，这里补终点节点的类型与地址——「到底从哪台机器出去」 */
+  var chain = (d.outbound && d.outbound.chain) || [];
+  if (!chain.length) return "—";
+  var last = chain[chain.length - 1];
+  var s = esc(last.tag);
+  if (last.type && last.type !== "bypass" && last.type !== "reject") {
+    s += "（" + esc(last.type) + "）";
+  }
+  if (last.server) s += " · " + esc(last.server) + (last.port ? ":" + esc(last.port) : "");
+  if (d.outbound && d.outbound.guess) {
+    s += ' <span class="ru-route-dim">（没读到当前选择，按配置第一个成员推算）</span>';
+  }
+  return s;
+}
+function routeAnswerText(d) {
+  var a = (d && d.answers) || [];
+  var ips = [];
+  a.forEach(function (x) { (x.a || []).concat(x.aaaa || []).forEach(function (ip) { ips.push(ip); }); });
+  if (!ips.length) {
+    var bad = a.filter(function (x) { return !x.ok; })[0];
+    return bad ? "未取到答案（" + esc(bad.error || "查询失败") + "）" : "无记录";
+  }
+  var fake = (d.fakeip || []).length > 0;
+  return ips.slice(0, 4).map(function (ip) {
+    return (fake && (d.fakeip || []).indexOf(ip) >= 0) ? "<b>" + esc(ip) + "</b>（fake IP）" : esc(ip);
+  }).join("、") + (ips.length > 4 ? " 等 " + ips.length + " 个" : "");
+}
+function renderRoute(d) {
+  var box = $id("route-result");
+  if (!box) return;
+  box.hidden = false;
+  var kind = ROUTE_KIND[d.verdict && d.verdict.kind] || ROUTE_KIND.unknown;
+  var chain = (d.outbound && d.outbound.chain) || [];
+  var v = d.verdict || {};
+  var ruleLine;
+  if (v.rule != null) {
+    ruleLine = "规则 #" + v.rule + " · " + esc(v.cond || "");
+    if (v.outbound) ruleLine += " → " + esc(v.outbound);
+    else if (v.action) ruleLine += " → " + esc(v.action);
+  } else {
+    ruleLine = "无规则命中 → final " + esc(v.final || "—");
+  }
+  var html = "";
+
+  html += '<div class="ru-route-head"><span class="ru-badge ' + kind.cls + '">' + kind.label + "</span>" +
+    '<div class="ru-route-chain">' + routeChainText(chain) + "</div></div>";
+
+  html += '<div class="ru-kv"><span class="k">DNS</span><span class="v">' + routeDnsText(d.dns) + "</span></div>";
+  html += '<div class="ru-kv"><span class="k">解析结果</span><span class="v">' + routeAnswerText(d) + "</span></div>";
+  html += '<div class="ru-kv"><span class="k">分流</span><span class="v">' + ruleLine + "</span></div>";
+  html += '<div class="ru-kv"><span class="k">出口</span><span class="v">' + routeExitText(d) + "</span></div>";
+
+  var vars = d.variants || [];
+  if (vars.length) {
+    html += '<div class="ru-route-note"><b>其他地址结论不同：</b>' + vars.map(function (v) {
+      return esc(v.ip) + " → " + esc(v.outbound || "—") + "（规则 #" + (v.rule == null ? "—" : v.rule) + "）";
+    }).join("；") + "</div>";
+  }
+  (d.notes || []).forEach(function (n) { html += '<div class="ru-route-note">· ' + esc(n) + "</div>"; });
+
+  var steps = d.steps || [];
+  var dnsSteps = (d.dns && d.dns.steps) || [];
+  if (steps.length || dnsSteps.length) {
+    var hits = steps.filter(function (s) { return s.state === "hit"; }).length;
+    var html2 = '<details class="ru-route-details"><summary>规则走查（DNS ' + dnsSteps.length +
+      " 条 · 路由 " + steps.length + " 条，命中 " + hits + ' 条）</summary>' +
+      /* colgroup 而不是 td:nth-child：表格是 table-layout:fixed，列宽由第一行决定，
+         而第一行可能是 colspan=3 的分组行——不给 colgroup 就会退化成等宽 */
+      '<table class="ru-route-table"><colgroup><col style="width:34px"><col>' +
+      '<col style="width:36%"></colgroup>';
+    function rows(list, prefix) {
+      return list.map(function (s) {
+        var cls = s.state === "hit" ? "hit" : (s.state === "unknown" ? "unknown" : "");
+        return '<tr class="' + cls + '"><td>' + prefix + s.i + "</td><td>" + esc(s.cond) + "</td><td>" +
+          esc(ROUTE_STATE[s.state] || s.state) + (s.effect ? " " + esc(s.effect) : "") + "</td></tr>";
+      }).join("");
+    }
+    if (dnsSteps.length) {
+      html2 += '<tr class="grp"><td colspan="3">DNS 规则（dns.rules）</td></tr>' + rows(dnsSteps, "D");
+    }
+    if (steps.length) {
+      html2 += '<tr class="grp"><td colspan="3">路由规则（route.rules）</td></tr>' + rows(steps, "");
+    }
+    html += html2 + "</table></details>";
+  }
+  box.innerHTML = html;
+}
+function loadRouteCache() {
+  if (!$id("route-cache-badge")) return;
+  return API.get("/api/route/cache").then(function (c) {
+    var b = $id("route-cache-badge");
+    var n = c.count || 0;
+    if (!n) {
+      b.textContent = "规则集未下载";
+      b.className = "ru-badge";
+      return;
+    }
+    var oldest = 0;
+    (c.rule_sets || []).forEach(function (r) { if (r.age_s > oldest) oldest = r.age_s; });
+    b.textContent = "规则集 " + n + " 个 · " + fmtAge(oldest) + "前";
+    b.className = "ru-badge green";
+  }).catch(function () { /* 未装 sing-box / 未登录：静默，别在工具页弹错 */ });
+}
+function doRouteLookup() {
+  var input = $id("route-input"), btn = $id("btn-route-lookup");
+  if (!input || !btn) return;
+  var target = input.value.trim();
+  if (!target) { toast("err", "请输入网址或 IP", "示例：www.google.com、1.1.1.1"); return; }
+  btnBusy(btn, true, "查询中…");
+  API.post("/api/route/lookup", { target: target }).then(function (d) {
+    btnBusy(btn, false);
+    renderRoute(d);
+    loadRouteCache();
+  }).catch(function (e) {
+    btnBusy(btn, false);
+    apiFail(e);
+  });
+}
+if ($id("btn-route-lookup")) {
+  $id("btn-route-lookup").addEventListener("click", doRouteLookup);
+  $id("route-input").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { e.preventDefault(); doRouteLookup(); }
+  });
+}
+if ($id("btn-route-refresh")) {
+  $id("btn-route-refresh").addEventListener("click", function () {
+    var btn = this;
+    btn.disabled = true;
+    API.post("/api/route/cache", { action: "refresh" }).then(function (r) {
+      btn.disabled = false;
+      var bad = (r.errors || []).length;
+      toast(bad ? "err" : "ok", r.message || "规则集已刷新",
+        bad ? ("失败 " + bad + " 个：" + r.errors[0].tag + "（" + r.errors[0].error + "）") : "");
+      loadRouteCache();
+    }).catch(function (e) { btn.disabled = false; apiFail(e); });
+  });
+}
 function fmtDur(sec) {  /* 全站唯一定义（B-03：曾两处且语义不一致，后定义覆盖前者） */
   if (sec == null || isNaN(sec) || sec < 0) return "—";
   sec = Math.floor(sec);
@@ -1187,6 +1353,8 @@ function loadSingbox() {
     $id("sb-uninstalled").hidden = !!sb.installed;
     $id("sb-service").hidden = !sb.installed;
     $id("sb-subs").hidden = !sb.installed;
+    /* 流量走向要读 sing-box 配置：内核没装就没有可查的东西，跟着一起藏 */
+    $id("sb-route").hidden = !sb.installed;
     var tsPresent = !!(sb.endpoint && sb.endpoint.present);
     $id("sb-tailscale").hidden = !tsPresent;
     var tsb = $id("sb-ts-badge");

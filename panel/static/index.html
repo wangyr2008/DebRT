@@ -458,6 +458,22 @@
               <div class="ru-hint">更新配置会重新拉取、通过 sing-box check 校验后重建配置并重启服务；无论自动还是手动更新，失败原因都会持续显示在本页直到下次成功。节点启停与详情请在 Dashboard 中查看。</div>
             </div>
 
+            <!-- 流量走向：输入域名/IP，回答 sing-box 会把它交给谁（v0.1.151）。
+                 结论全部由 priv/routecheck.py 算，前端只排版——判定逻辑复制一份到
+                 JS 里，两边迟早给出不同答案。 -->
+            <div class="ru-card" id="sb-route" hidden>
+              <div class="ru-chead">
+                <div><h3>流量走向</h3><div class="ru-sub">输入网址或 IP，看 sing-box 会把它交给哪个出口</div></div>
+                <span class="ru-badge" id="route-cache-badge">规则集 —</span>
+              </div>
+              <div class="ru-frow" style="margin-top:6px">
+                <div class="ru-field"><div class="ru-flabel">网址 / 域名 / IP（可带端口；URL 按 scheme 推断端口）</div><input class="ru-in" id="route-input" placeholder="www.google.com　/　1.1.1.1　/　https://github.com" autocomplete="off" spellcheck="false"></div>
+                <button class="ru-btn primary" id="btn-route-lookup">查询</button>
+              </div>
+              <div id="route-result" hidden></div>
+              <div class="ru-hint" id="route-hint">按「白名单设备」的路径推导：DNS 用哪个服务器 → 拿到什么地址 → 命中哪条路由规则 → 落到哪个节点。非白名单设备的 TCP 不进 sing-box，只有 DNS 会经过它。首次查询会从配置里的地址下载规则集（约 300KB），之后本地缓存 7 天；换了订阅想立刻对齐可<button class="ru-linkbtn muted" id="btn-route-refresh">刷新规则集</button>。</div>
+            </div>
+
             <!-- Tailscale：sing-box endpoint 托管（只读；未配置自动隐藏） -->
             <div class="ru-card" id="sb-tailscale" hidden>
               <div class="ru-chead">

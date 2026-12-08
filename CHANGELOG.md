@@ -7,6 +7,57 @@
 
 ## [Unreleased]
 
+## [0.1.151] - 2026-12-08
+
+> 「这个网址到底走不走代理」以前只能事后回答：开 `debug.flow` 看 nft 层的结论
+> （**没有域名**），或者翻 sing-box 日志按连接 ID 把源端口对回去。两种办法都答不了
+> 「如果我访问 X 会怎样」，而分流恰恰由三份东西共同决定——sub-store 写的
+> `config.json`、DebRT 生成的 `00-dert-dns.json`（规则排在前面抢 bypass）、
+> 以及设备在不在 `include_mac_address` 白名单里。
+
+### Added
+
+- **面板「其他工具 → 流量走向」**：输入域名 / URL / IP，给出完整链路
+  —— DNS 用哪个服务器、拿到什么地址、命中第几条 route 规则、最终落到哪个出口节点，
+  并列出全部规则的走查结果（DNS 与路由分两组，命中的那条高亮）。
+
+  实现上的三个取舍：
+
+  1. **用运行时的真配置**：跑 `sing-box merge -C /etc/sing-box` 取合并结果。
+     `00-dert-dns.json` 里的 route.rules 会被排到 `config.json` 前面（真机 merge
+     验证过），直接读 `config.json` 数规则序号会整体错位。
+  2. **用真规则集判定**：按配置里的 URL 下载同一份 `.srs`，交给
+     `sing-box rule-set match` 判命中——domain_suffix 的标签边界、SRS 里的
+     binary matcher、domain_regex 这些语义不在这里重写一遍，同一个二进制、
+     同一份数据，结论不会漂移。
+  3. **能观测就观测**：DNS 直接问 `127.0.0.1:5353`（sing-box 的 dns-in，也是
+     白名单设备的真实解析入口），selector/urltest 的当前选择读 Clash API；
+     只有规则走查是静态推导。
+
+- **三值逻辑**：判不了的条件（`protocol`、进程名等需要抓包才知道的）标
+  `unknown` 并写明原因，**绝不当成「不匹配」**——把「不知道」当「假」会让结论
+  悄悄错掉，这是本功能最危险的失败模式。
+
+- **规则集缓存** `/var/lib/dert/rulesets/`：25 个规则集约 300KB，7 天 TTL；
+  按内容判二进制/源格式（`fakeipfilter-*` 的 URL 是 `.json` 而配置里没写
+  `format`，sing-box 对 remote 规则集就是按内容识别的）；下载失败保留旧文件、
+  并在 5 分钟内不再重试（断网时不能让每次查询都去试 25 个地址）。
+
+- **`dert-priv route-lookup` / `route-cache`**（只读，不取锁）：面板经 stdin 传
+  目标，参数面恒为空；sudoers 由 `gen_sudoers.py` 同步生成。
+
+- **`tests/test_routecheck.py`**：30 个行为用例——输入解析（URL / host:port /
+  裸 IPv6 / 中文域名 / 非法输入）、三值逻辑、规则走查（首个命中即止、sniff 是过程、
+  `match_response` 不参与主走查）、`{tag}` 模板替换、下载失败保留旧文件、
+  端到端 lookup（桩 sing-box）。
+
+### 说明
+
+- 结论按「白名单设备」推导：非白名单设备的 TCP 不进 sing-box，只有 DNS 会经过它。
+- 只按 TCP 求值；ICMP/UDP 规则（`network: icmp`）不参与。
+- 域名同时有 A 与 AAAA 时分别求值，结论不同会都列出来（双栈走不同出口是真实存在的）。
+- 暂不支持网段查询（`1.2.3.0/24` 会明确拒绝，不会给出含糊的答案）。
+
 ## [0.1.150] - 2026-12-07
 
 > dnsmasq 的 IPv6 上游在「main 表没有 v6 默认路由」时**不可能成功**，而失败方式

@@ -154,6 +154,7 @@ def handle(method, path, body: bytes, headers, client_ip=""):
             "/podman/compose": lambda b, h: (200, priv("podman-ops", "compose-get"), None),
             "/singbox": lambda b, h: (200, priv("singbox-ops", "status"), None),
             "/flow": get_flow,
+            "/route/cache": get_route_cache,
             "/backup": get_backup,
         }
         fn = table.get(q)
@@ -166,6 +167,8 @@ def handle(method, path, body: bytes, headers, client_ip=""):
         table = {
             "/notes": post_notes,
             "/flow": post_flow,
+            "/route/lookup": post_route_lookup,
+            "/route/cache": post_route_cache,
             "/portfw": post_portfw,
             "/admin/password": post_password,
             "/logout": do_logout,
@@ -339,6 +342,41 @@ def post_flow(body, headers):
     if not isinstance(on, bool):
         raise ApiError(400, "BAD_JSON", "enabled 必须是 true 或 false")
     return 200, priv("flow", "on" if on else "off", timeout=60), None
+
+
+# ---------------- 流量走向查询 ----------------
+# 为什么目标走 stdin 而不是 argv：面板 → sudo → dert-priv 这条链上，argv 会被
+# sudoers 的 `*` 整串匹配，而用户输入是自由文本。走 stdin 后参数面恒为空，
+# 也不需要在 sudoers 里为它放开任何模式。
+def post_route_lookup(body, headers):
+    target = str(_json_body(body).get("target") or "").strip()
+    if not target:
+        raise ApiError(400, "RC_EMPTY", "请输入要查询的网址或 IP",
+                       "示例：www.google.com、https://github.com、1.1.1.1")
+    if len(target) > 2048:
+        raise ApiError(400, "RC_TOO_LONG", "输入过长", "请只输入一个域名或 IP")
+    if MOCK:
+        return 200, mock_route_lookup(target), None
+    # 首次查询要下载规则集（约 300KB / 25 个文件），给足 180 秒
+    return 200, priv("route-lookup", input_text=json.dumps({"target": target}),
+                     timeout=180), None
+
+
+def get_route_cache(body, headers):
+    if MOCK:
+        return 200, mock_route_cache(), None
+    return 200, priv("route-cache", "status", timeout=30), None
+
+
+def post_route_cache(body, headers):
+    action = str(_json_body(body).get("action") or "refresh")
+    if action != "refresh":
+        raise ApiError(400, "BAD_ACTION", "不支持的缓存操作")
+    if MOCK:
+        return 200, {"ok": True, "message": "（mock）规则集已刷新", "count": 25, "errors": []}, None
+    out = priv("route-cache", "refresh", timeout=300)
+    return 200, {"ok": True, "message": "规则集已刷新（%d 个）" % int(out.get("count") or 0),
+                 "count": out.get("count"), "errors": out.get("errors") or []}, None
 
 
 def post_notes(body, headers):
@@ -615,6 +653,63 @@ _SBOX = {
     "dashboard": {"controller": "0.0.0.0:9090", "ui": True},
     "dash_url": "",
 }
+
+
+def mock_route_lookup(target):
+    """mock：结构与 priv/routecheck.py 的返回逐字段一致，前端只写一套渲染。"""
+    host = target.strip().split("://")[-1].split("/")[0] or "www.google.com"
+    steps = []
+    for i, cond in enumerate(["入站 dns-in", "(非(端口 53、853) 且 (内网地址 或 规则集 geoip-cn))",
+                              "非(域名后缀 push.apple.com 或 规则集 geoip-telegram)",
+                              "规则集 geosite-private", "规则集 geosite-category-ai-!cn",
+                              "规则集 geosite-youtube", "规则集 geosite-google"]):
+        state = "hit" if i == 6 else ("pass" if i == 2 else "skip")
+        steps.append({"i": i, "state": state, "cond": cond,
+                      "effect": {"hit": "→ 🌐 Proxy", "pass": "sniff"}.get(state, "")})
+    return {
+        "ok": True,
+        "input": {"kind": "domain", "host": host, "port": 443, "scheme": "",
+                  "path": "", "raw": target},
+        "verdict": {"kind": "proxy", "rule": 6, "cond": "规则集 geosite-google",
+                    "action": "outbound", "outbound": "🌐 Proxy", "final": ""},
+        "outbound": {"guess": False, "chain": [
+            {"tag": "🌐 Proxy", "type": "selector"},
+            {"tag": "🇭🇰 香港节点", "type": "urltest"},
+            {"tag": "WestData| 🇭🇰 Hong Kong | 02", "type": "trojan",
+             "server": "hk02.example.com", "port": 443}]},
+        "dns": {"tag": "fakeip", "type": "fakeip", "server": "", "detour": "",
+                "rule": 7, "cond": "查询类型 A、AAAA", "action": "route",
+                "fakeip": True, "ranges": ["198.19.0.0/16", "fc00::/18"], "steps": [
+                    {"i": 0, "state": "skip", "cond": "域名后缀 lan", "effect": ""},
+                    {"i": 1, "state": "skip", "cond": "域名后缀 ts.net", "effect": ""},
+                    {"i": 2, "state": "skip", "cond": "查询类型 HTTPS、SVCB", "effect": ""},
+                    {"i": 3, "state": "skip",
+                     "cond": "规则集 fakeipfilter-cn、geosite-cn、geosite-microsoft@cn…", "effect": ""},
+                    {"i": 4, "state": "skip", "cond": "规则集 fakeipfilter-!cn", "effect": ""},
+                    {"i": 5, "state": "skip",
+                     "cond": "(查询类型 A、AAAA 且 非(规则集 geosite-geolocation-!cn))", "effect": ""},
+                    {"i": 6, "state": "post", "cond": "规则集 geoip-cn",
+                     "effect": "响应 IP 命中时改用它：ali"},
+                    {"i": 7, "state": "hit", "cond": "查询类型 A、AAAA", "effect": "→ DNS fakeip"}]},
+        "answers": [{"ok": True, "qtype": 1, "a": ["198.19.0.42"], "aaaa": [],
+                     "rcode": 0, "cname": [], "elapsed_ms": 3}],
+        "fakeip": ["198.19.0.42"], "ips": ["198.19.0.42"],
+        "steps": steps, "variants": [],
+        "notes": ["DNS 返回 fake IP（198.19.0.42）：连接的目的地址就是它，geoip 类规则按它求值"
+                  "（不会命中 CN），所以真正决定去向的是域名规则。"],
+        "cache": {"rule_sets": 25, "errors": []},
+        "assume": {"inbound": "tun-in", "network": "tcp", "port": 443},
+    }
+
+
+def mock_route_cache():
+    now = int(time.time())
+    tags = ["geosite-geolocation-!cn", "geosite-cn", "geoip-cn", "geoip-telegram",
+            "geosite-google", "geosite-youtube", "geosite-apple", "fakeipfilter-cn"]
+    return {"ok": True, "dir": "/var/lib/dert/rulesets", "count": len(tags),
+            "bytes": 307200, "ttl_s": 7 * 86400,
+            "rule_sets": [{"tag": t, "ts": now - 7200, "age_s": 7200,
+                           "size": 38400, "format": "binary"} for t in tags]}
 
 
 def mock_priv(args, input_text):

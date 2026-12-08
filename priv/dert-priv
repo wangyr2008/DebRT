@@ -84,5 +84,15 @@ case "$CMD" in
                     if [ "${1:-}" = on ] || [ "${1:-}" = off ]; then acquire_lock; fi
                     exec python3 "${PRIV_DIR}/flowops.py" "$@" ;;
 
+  # ---- 流量走向查询（v0.1.151）----
+  # 只读：读 sing-box 配置、下载规则集、跑 sing-box 子命令，不写任何系统配置，
+  # 所以不取锁——查询不该被一次保存配置卡住 45 秒。
+  # 目标优先从参数取，没有就从 stdin 的 {"target": ...} 取（面板走这条，
+  # 避免把用户输入拼进 argv）。
+  route-lookup)     require_root
+                    exec python3 "${PRIV_DIR}/routecheck.py" lookup "$@" ;;
+  route-cache)      require_root
+                    exec python3 "${PRIV_DIR}/routecheck.py" "${1:-status}" ;;
+
   *)                die "USAGE" "未知子命令：${CMD:-（空）}" "合法子命令见安装文档" ;;
 esac
