@@ -36,27 +36,14 @@ body { background: var(--ru-bg, #f5f5f7); }
 /* ===== sidebar ===== */
 #router-ui .ru-side{width:232px;flex:none;border-right:1px solid var(--ru-line);padding:22px 14px 16px;display:flex;flex-direction:column;
   position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto;background:var(--ru-bg)}
-#router-ui .ru-brand{display:flex;align-items:baseline;gap:11px;padding:0 8px 20px}
-/* 品牌字标（v0.1.127）：吉祥物 d + ebrt，内联 SVG。文字用 currentColor 跟主题走；
-   绿灯浅色下是镂空（白圈会和白底融在一起显小），深色下是白圈，两组图形按主题切换。 */
-#router-ui{--ru-logo-word:#0071e3}
-#router-ui .ru-logo{display:block;flex:none;color:var(--ru-logo-word);line-height:0}
-#router-ui .ru-logo svg{display:block;width:auto;height:100%}
-#router-ui .ru-logo .dl-dark{display:none}
-@media (prefers-color-scheme: dark){
-  #router-ui{--ru-logo-word:#3aa0ff}
-  #router-ui .ru-logo .dl-light{display:none}
-  #router-ui .ru-logo .dl-dark{display:inline}
-}
-#router-ui .ru-sidelogo{height:26px}
-#router-ui .ru-mlogo{height:24px}
-/* 版本号与 logo 字形底部对齐：按基线对齐，不按 padding 凑。
-   .ru-logo 里只有 SVG、没有文字，flex 按基线对齐时它的基线取自身底边；版本号的
-   基线（数字底部）因此落在 logo 底边上，再上移「字形底部到 logo 底边」那一段即可。
-   这段距离只由 viewBox 决定：viewBox="0 -4 204 64"（y 从 -4 到 60），mascot 与 ebrt
-   都画到 y=56，差 4/64 个 logo 高度——与字体无关，Mac/iOS/Windows 结果一致。
-   改 viewBox 或字形底部时要同步改这里的 4/64。line-height:1 让文字不把行撑高。 */
-#router-ui .ru-brand small{display:block;font-size:11.5px;line-height:1;color:var(--ru-text2);position:relative;top:calc(-26px * 4 / 64)}
+#router-ui .ru-brand{display:flex;align-items:center;gap:11px;padding:0 8px 20px}
+/* 品牌图标（v0.1.154）：与标签页 / 主屏图标同一张图的内联 SVG 版——白底圆角方块 + 吉祥物 d，
+   自带 1px 描边（深色主题下白块靠它和黑底分开）。图本身不分主题，所以不再有
+   dl-light / dl-dark 两套图形；尺寸只由 .ru-brandicon 决定，SVG 内不写死宽高。 */
+#router-ui .ru-brandicon{width:36px;height:36px;flex:none}
+#router-ui .ru-brandicon svg{display:block;width:100%;height:100%}
+#router-ui .ru-brandtext b{display:block;font-size:14.5px;font-weight:600;letter-spacing:-.01em;line-height:1.2}
+#router-ui .ru-brandtext small{display:block;font-size:11.5px;line-height:1.2;color:var(--ru-text2);margin-top:1px}
 #router-ui .ru-nav{display:flex;flex-direction:column;gap:2px}
 #router-ui .ru-navitem{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;color:var(--ru-text);font-family:inherit;font-size:13.5px;font-weight:500;padding:9px 11px;border-radius:9px;cursor:pointer;text-align:left}
 #router-ui .ru-navitem .lucide{width:17px;height:17px;color:var(--ru-text2)}
@@ -71,8 +58,10 @@ body { background: var(--ru-bg, #f5f5f7); }
 #router-ui .ru-login{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:26px 20px;
   background:radial-gradient(1200px 600px at 50% -10%, rgba(0,113,227,.08), transparent 60%), var(--ru-bg)}
 #router-ui .ru-lcard{width:400px;max-width:100%;background:var(--ru-card);border:1px solid var(--ru-line);border-radius:18px;box-shadow:var(--ru-shadow);padding:34px 32px 26px;text-align:center}
-#router-ui .ru-lcard .ru-llogo{height:44px;margin:0 auto 4px}
-#router-ui .ru-llogo svg{margin:0 auto}
+/* 登录页：图标与侧栏同一张图，58px；圆角取 SVG 里 rx 的等比换算（58 × 13.3/64 ≈ 12px），
+   阴影落在同形圆角盒上，透明四角不会露成方块。 */
+#router-ui .ru-lcard .ru-llogo{width:58px;height:58px;margin:0 auto 14px;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+#router-ui .ru-llogo svg{display:block;width:100%;height:100%}
 #router-ui .ru-lcard h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.02em}
 #router-ui .ru-lsub{font-size:12.5px;color:var(--ru-text2);margin-top:4px}
 #router-ui .ru-lcard form{text-align:left;margin-top:24px}
@@ -227,9 +216,12 @@ body { background: var(--ru-bg, #f5f5f7); }
 #router-ui .ru-narrow .ru-mhead{display:block;padding:14px 2px 2px;
   position:sticky;top:-10px;z-index:40;background:var(--ru-bg);
   margin:-10px -16px 0;padding:10px 16px 8px}
-/* 窄屏头部没有侧边栏，版本号得单独占一个位置（桌面端由 .ru-side 的 ru-sidever 显示） */
-/* 窄屏：同上，logo 24px。父元素是 .ru-mhead 里那个 flex 容器（align-items:baseline） */
-#router-ui .ru-mver{font-size:12.5px;font-weight:500;line-height:1;color:var(--ru-text2);position:relative;top:calc(-24px * 4 / 64)}
+/* 窄屏头部：图标 + DebRT + 版本号。文字与版本号按基线对齐（同一行文字共用一条基线，
+   与字体无关），图标单独居中——早先用 padding 凑，换字体就会错位。 */
+#router-ui .ru-mhead .ru-mbrand{display:flex;align-items:baseline;gap:10px}
+#router-ui .ru-mhead .ru-brandicon{width:30px;height:30px;align-self:center}
+#router-ui .ru-mtitle{font-size:26px;font-weight:700;letter-spacing:-.02em;line-height:1.15;padding:0 2px}
+#router-ui .ru-mver{font-size:12.5px;font-weight:500;color:var(--ru-text2)}
 #router-ui .ru-mhead .ru-nav{flex-direction:row;overflow-x:auto;gap:8px;padding:12px 2px 6px;scrollbar-width:none}
 #router-ui .ru-mhead .ru-nav::-webkit-scrollbar{display:none}
 #router-ui .ru-mhead .ru-navitem{width:auto;flex:none;padding:7px 13px;border-radius:999px;background:var(--ru-fill);font-size:12.5px}

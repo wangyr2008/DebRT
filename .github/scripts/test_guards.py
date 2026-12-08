@@ -1446,6 +1446,39 @@ if len(_calls48) < 2:
     _p48_bad.append("收敛/升级不再刷新 00-dert-dns.json（改了生成逻辑也不生效）")
 assert _p48_bad == [], "P3-48 回归：%s" % "；".join(_p48_bad)
 
+# P3-51：面板三处品牌位 = 标签页那张图 + DebRT 文字（v0.1.154）
+# 图标换成了 favicon 的矢量版（白底圆角 + 吉祥物 d），而这张图里**没有字**——
+# 漏掉文字就只剩一个小方块，且不会报任何错。三份内联 SVG 还各带一组 gradient/mask，
+# id 一旦重复，三处会全部引用文档里第一份的渐变与遮罩：颜色看着一样，改一处却不生效。
+# 所以断言的是产物本身（XML 能否解析、id 是否唯一、url(#) 是否都能解析到），
+# 不是"源码里有没有那段字符串"。
+import xml.etree.ElementTree as _ET
+_svgs51 = re.findall(r"<svg [^>]*>.*?</svg>", _idx, re.S)
+_p51_bad = []
+if len(_svgs51) != 3:
+    _p51_bad.append("内联 SVG 有 %d 份（侧栏/窄屏头部/登录页各一份）" % len(_svgs51))
+_ids51 = []
+for _n51, _s51 in enumerate(_svgs51, 1):
+    try:
+        _ET.fromstring(_s51)
+    except Exception as _e51:
+        _p51_bad.append("第 %d 份 SVG 不是合法 XML（%s）" % (_n51, _e51))
+        continue
+    _local51 = re.findall(r'id="([^"]+)"', _s51)
+    _ids51 += _local51
+    _miss51 = [r for r in re.findall(r"url\(#([^)]+)\)", _s51) if r not in _local51]
+    if _miss51:
+        _p51_bad.append("第 %d 份 SVG 引用了不存在的 id %s" % (_n51, _miss51))
+_dup51 = sorted({x for x in _ids51 if _ids51.count(x) > 1})
+if _dup51:
+    _p51_bad.append("SVG id 重复：%s（会全部引用第一份的渐变/遮罩）" % _dup51)
+for _k51, _why51 in (('class="ru-brandtext"><b>DebRT</b>', "侧栏品牌位缺 DebRT 文字"),
+                     ('<div class="ru-mtitle">DebRT</div>', "窄屏头部缺 DebRT 文字"),
+                     ('<h2>DebRT</h2>', "登录页缺 DebRT 文字")):
+    if _k51 not in _idx:
+        _p51_bad.append(_why51)
+assert _p51_bad == [], "P3-51 回归：%s" % "；".join(_p51_bad)
+
 print("审计守卫: 撤销表/546/PD新键/nat6矩阵/跨段组合/静态v6落盘/PPPoE-IPv6/热插拔守卫/B-2保留/C-6载波/"
       "P2-01清扫/P3-01锁标记/P3-02升级同步/P3-06三处v6/P3-03~05校验/P3-10控制字符/P3-07卸载/P3-08tmp/"
       "P3-12结构兜底/P3-13stage清理/P3-14servers预建/P3-16图标兜底/P3-17DNS回退/P3-18前缀钩子/"
@@ -1454,4 +1487,4 @@ print("审计守卫: 撤销表/546/PD新键/nat6矩阵/跨段组合/静态v6落�
       "P3-32安装glob/P3-34单元硬化/P3-35结构化日志/P3-36sudoers生成/P3-37PWA独立窗口/"
       "P3-38iOS不放大+启动兜底/P3-39静态IP设备进列表/P3-40窄屏版本号/"
       "P3-41本机DNS走sing-box/P3-42出口质量探测装配/P3-43调试模式约束/P3-44面板不读root-only配置/"
-      "P3-45~48/P3-49前缀后重建radv/P3-50radv看门狗+raw探针/观察②③ 全部通过")
+      "P3-45~48/P3-49前缀后重建radv/P3-50radv看门狗+raw探针/P3-51品牌位图标+文字 全部通过")
