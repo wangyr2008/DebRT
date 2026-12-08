@@ -12,8 +12,9 @@
   2. **`pre_wan` 在写盘前采样**，语义是"改动前 WAN 是否可用"（审计 B-03）。
      首次配 PPPoE 时它是 no，但此时恰恰最需要验证——所以 `section == wan`
      时无条件验证。
-  3. **PPPoE 只在必要时重拨**：模式变、账号变、重绑网口、PPPoE 下改 IPv6、
-     或本次填了新密码。改个 DNS 就断线重连是不可接受的。
+  3. **PPPoE 只在必要时重拨**：模式变、账号变、重绑网口、或本次填了新密码。
+     改个 DNS、开关 IPv6 就断线重连是不可接受的——后者 v0.1.110 起已不重拨
+     （peer 的 +ipv6 常开，ppp0 的 DHCP=ipv6 由 25-ppp0.network 按开关生成）。
   4. **失败必须回滚并重放旧配置**，再把原因如实报出来；PPPoE 失败还要从
      journald 里区分"认证被拒"和"服务器无响应"——这两种的处理动作完全不同。
   5. 密码只进 `secrets.json`，不进 config.json、不进 argv（审计 B-15）。
@@ -39,7 +40,13 @@ PLANS = {
     # 非 PPPoE 模式下会被移除，不会多一次重启。
     "bind": "networkd pppoe dnsmasq nft cake",
     "wan": "networkd pppoe dnsmasq nft cake",
-    "ipv6": "networkd pppoe dnsmasq nft",   # PPPoE 下开/关 v6 需重拨协商 IPv6CP
+    # ipv6 这一行仍列着 pppoe，但**它每次都会被摘掉**：开关 IPv6 不重拨
+    # （v0.1.110 起 peers/dert 的 +ipv6 常开，IPv6CP 与「要不要地址」是两件事；
+    # ppp0 的 DHCP=ipv6 由 25-ppp0.network 按开关生成，重启 networkd 就生效）。
+    # 真正把关的是下面的 pppoe_needed——section=ipv6 不在它的置真条件里。
+    # 这里原本写的是「PPPoE 下开/关 v6 需重拨协商 IPv6CP」，与实际行为相反，
+    # 照着它改代码会把重拨加回来，所以改成现在这句（v0.1.153）。
+    "ipv6": "networkd pppoe dnsmasq nft",
     "lan": "networkd dnsmasq nft cake",
     "dhcp": "dnsmasq",
     "static": "dnsmasq",

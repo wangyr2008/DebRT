@@ -7,6 +7,24 @@
 
 ## [Unreleased]
 
+## [0.1.153] - 2026-12-08
+
+> 纯注释订正：三处还写着「开关 IPv6 要重拨」，而 v0.1.110 起早就不重拨了。
+> 行为一直是对的（`pppoe_needed` 把 `pppoe` 摘掉），错的是说明——照着它改代码
+> 的人会把重拨加回来。
+
+### Changed
+
+- `priv/configops.py`：
+  - `PLANS["ipv6"]` 的行内注释原为「PPPoE 下开/关 v6 需重拨协商 IPv6CP」，
+    与实现相反。改为说明「这一项每次都会被 `pppoe_needed` 摘掉」及其原因
+    （`+ipv6` 常开、`DHCP=ipv6` 由 `25-ppp0.network` 按开关生成）。
+  - 模块文档第 3 条「PPPoE 只在必要时重拨」的列举里去掉「PPPoE 下改 IPv6」。
+- `priv/prefix-retire.py`：文档头「前缀一变（PPPoE 重拨、或开关 IPv6 触发的
+  重拨）」改为「PPPoE 重拨」，并注明开关 IPv6 在 v0.1.110 前后换前缀的机制不同。
+
+无代码行为变化，测试与断言棘轮不受影响。
+
 ## [0.1.152] - 2026-12-08
 
 > 关闭 IPv6 之后，ppp0 和 br-lan 上还留着两个 `deprecated` 的 GUA，`valid_lft`
