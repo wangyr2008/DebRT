@@ -1696,13 +1696,19 @@ function startSession() {
   bootSet("busy", bootTries ? "正在重新连接路由器…（第 " + bootTries + " 次）" : "正在连接路由器…");
   API.get("/api/session").then(function (s) {
     bootTries = 0;
-    setLogged(s.logged);
+    /* 先写文字、再显示登录卡，顺序不能反（v0.1.156 真机）：先 setLogged 再改
+       textContent，这张卡会以「管理后台」四个字先做一次布局，iOS 按短文本估出的
+       放大倍数要等下一次重排才掉回去——表现就是「刚打开那行是大的，一秒内缩回」。
+       文本已经对了就不写，免得凭空制造一次重排。 */
     if (s.version) {
       /* 会话里就带版本：登录后落在非「概览」页时，status 轮询还没跑，
          版本号也不该空着（真机：刷新后停在设备列表，头部空白） */
       setVersion(s.version);
-      $id("ru-lsub").textContent = "管理后台 · v" + s.version;
+      var sub = $id("ru-lsub");
+      var want = "管理后台 · v" + s.version;
+      if (sub && sub.textContent !== want) sub.textContent = want;
     }
+    setLogged(s.logged);
   }).catch(function (err) {
     if (err && err.code) { setLogged(false); return; }
     bootTries++;

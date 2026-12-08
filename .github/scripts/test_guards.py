@@ -646,13 +646,21 @@ for _k in ("resetViewportZoom", "maximum-scale=1", '"focusout"'):
         _p38_bad.append("app.js 缺 %s（登录后页面保持放大）" % _k)
 # v0.1.155 真机反馈：移动版登录页停一会儿，「管理后台 · vX」那行会突然变大。
 # 那是浏览器的文字自动放大（text autosizing）——按块宽和文字长度估倍数，文本一变长
-# 或 viewport meta 被改写就重算，而且不会自己缩回。两条都要在：CSS 关掉这套启发式，
-# JS 没放大时别去改 meta（改 meta 本身就会触发重算）。
-if not re.search(r"-webkit-text-size-adjust:\s*100%", _css):
-    _p38_bad.append("app.css 缺 -webkit-text-size-adjust:100%（小字号会被浏览器自动放大且不缩回）")
+# 就重算。两条都要在：CSS 关掉这套启发式，JS 没放大时别去改 meta（改 meta 本身就会
+# 触发重算）。v0.1.156：100% 在 iOS 15 Safari 上没挡住，必须是 none。
+if not re.search(r"-webkit-text-size-adjust:\s*none", _css):
+    _p38_bad.append("app.css 缺 -webkit-text-size-adjust:none（100% 在 iOS 15 挡不住小字号自动放大）")
 if "visualViewport" not in _app:
     _p38_bad.append("resetViewportZoom 不看 visualViewport.scale（没放大也改 viewport meta，"
                     "会触发文字自动放大重算）")
+# v0.1.156：会话回调必须先写副标题、再 setLogged 显示登录卡。顺序反了，这张卡会以
+# 「管理后台」四个字先做一次布局，iOS 按短文本估出的放大倍数要等下一次重排才掉回去
+# ——真机表现就是「刚打开那行是大的，一秒内缩回」。
+_sess = re.search(r'API\.get\("/api/session"\)\.then\(function \(s\) \{(.*?)setLogged\(s\.logged\)',
+                  _app, re.S)
+if not _sess or "ru-lsub" not in _sess.group(1):
+    _p38_bad.append("会话回调先 setLogged 再写副标题（登录卡会以短文本先布局一次，"
+                    "iOS 上那行字会先大后小）")
 for _k in ('id="ru-boot-text"', 'id="ru-boot-hint"', 'id="ru-boot-retry"'):
     if _k not in _idx:
         _p38_bad.append("启动卡缺 %s（连不上路由器时无路可走）" % _k)

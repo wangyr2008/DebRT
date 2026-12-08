@@ -3,10 +3,11 @@
 
 html, body { margin: 0; padding: 0; }
 /* 关掉移动端的「文字自动放大」（iOS/Android 都会做，叫 text autosizing / font boosting）：
-   它按块宽度和文字长度估一个倍数，给偏小的字放大——估算是会变的，所以文本一变长
-   （登录页副标题从「管理后台」变成「管理后台 · vX」）或 viewport meta 被改写，
-   那行字就突然变大，且不会自己缩回。字号只由这里写的 CSS 决定。 */
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+   它按块宽和文字长度估一个倍数，给偏小的字放大——估算是会变的，所以文本一变长
+   （登录页副标题从「管理后台」变成「管理后台 · vX」）那行字就会跳一下。
+   v0.1.155 先用的 100%，iOS 15 Safari 上没挡住（真机复现：刚打开大、一秒内缩回），
+   改用 none —— 语义就是「不要调整」，WebKit 认这个值。字号只由这里写的 CSS 决定。 */
+html { -webkit-text-size-adjust: none; text-size-adjust: none; }
 body { background: var(--ru-bg, #f5f5f7); }
 
 #router-ui{
