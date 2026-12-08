@@ -67,6 +67,11 @@ var zoomTimer = null;
 function resetViewportZoom() {
   var m = document.querySelector('meta[name="viewport"]');
   if (!m) return;
+  /* 没被放大就别动 meta：改写 viewport 会让 iOS 重新跑一遍文字自动放大，
+     小字号（登录页副标题 12.5px）会突然变大且不缩回。scale 已经是 1 时
+     本来也没有「复位」这回事，跳过是安全的。 */
+  var vv = window.visualViewport;
+  if (vv && vv.scale && Math.abs(vv.scale - 1) < 0.01) return;
   if (zoomTimer) clearTimeout(zoomTimer);
   m.setAttribute("content", VIEWPORT_BASE + ", maximum-scale=1");
   zoomTimer = setTimeout(function () {

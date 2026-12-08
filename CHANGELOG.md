@@ -7,6 +7,28 @@
 
 ## [Unreleased]
 
+## [0.1.155] - 2026-12-09
+
+> 移动版登录页停一会儿，「管理后台 · vX」那行会自己变大。不是字号写错——是浏览器的
+> **文字自动放大**（text autosizing / font boosting）在文本变长之后重算了一遍倍数，
+> 而且不会自己缩回。
+
+### Fixed
+
+- **移动端小字号被浏览器自动放大**：`html` 上补 `-webkit-text-size-adjust:100%` /
+  `text-size-adjust:100%`。iOS 与 Android 都会给偏小的文字块按「块宽 + 文字长度」估一个
+  放大倍数，这个估算是会变的：登录页副标题在 `/api/session` 返回后从「管理后台」变成
+  「管理后台 · v0.1.154」，文本一长倍数就重算，那行字突然变大且停在那儿。关掉之后
+  字号只由我们写的 CSS 决定。
+- **没被放大时不再改写 viewport meta**：`resetViewportZoom()` 先看 `visualViewport.scale`，
+  已经是 1 就直接返回。改写 viewport 本身就会让浏览器重跑一遍文字自动放大——等于每次
+  输入框失焦都去戳一下那个 bug。真被放大（聚焦缩放 / 双指缩放）时行为不变。
+- `app.css?v=23 → 24`、`app.js?v=18 → 19`。
+
+守卫 P3-38 补两条：CSS 必须有 `-webkit-text-size-adjust:100%`，`resetViewportZoom`
+必须看 `visualViewport.scale`。两条都塞进既有的 `_p38_bad` 列表，不新增字符串断言
+（仍 138/138）。
+
 ## [0.1.154] - 2026-12-09
 
 > 面板的 logo 换成标签页那张图的**矢量版**（白底圆角方块 + 吉祥物 d），侧栏 / 窄屏头部 /
