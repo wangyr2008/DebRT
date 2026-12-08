@@ -49,17 +49,23 @@
 
 ## 3. 已知交互（属预期行为，非故障）
 
-- **DNS 按 MAC 分两路（v0.1.57）**：fakeip 是 sing-box 的全局 DNS 行为，而 tun 拦截按
+- **DNS 按 MAC 分两路**：fakeip 是 sing-box 的全局 DNS 行为，而 tun 拦截按
   `include_mac_address` 走——两者不同步时，非白名单设备会拿到 fakeip 却没人接管（黑洞）。
   解法在 nft 层：`inet dert_dns` 把 br-lan 的 53 端口按 `ether saddr` 分成两路，
-  白名单回导 dnsmasq（走 fakeip）、其余 DNAT 到 sing-box 的 DNS 监听器（走运营商真实解析）。
+  **白名单 → DNAT 到 `br-lan:5353`**（sing-box 的 `dns-in` → `hijack-dns` → fakeip）、
+  **其余 → DNAT 到 `br-lan:53`**（dnsmasq → 运营商上游 → 真实 IP，完全不进 sing-box）。
+  方向在 v0.1.65 反转过一次，别按旧记忆理解：早期是「白名单回导 dnsmasq、其余进
+  sing-box 用 carrier 规则解析」，v0.1.65 把 carrier 规则整个删掉了。
   两张表由 `sing-box.service` 的 drop-in 维护：`ExecStartPre` 生成
   `00-dert-dns.json`、`ExecStartPost` 建表、`ExecStopPost` 删表。
   **手动 `systemctl stop sing-box` 后表会被删掉，DNS 自动回落 dnsmasq**——这是刻意的：
   代理挂了不该连带把全网 DNS 拖死。日志：`journalctl -t dert-dns-split`。
 - **LAN 客户端 DNS 到 192.168.10.1 仍走 dnsmasq**：目标是本机地址，走 main 表本地投递，不入 tun。
-- **dnsmasq 的上游查询会被 sing-box 劫持**（你的配置 `port 53 / protocol dns → hijack-dns`），
-  这是你的分流策略的一部分；sing-box 停止后自动回落直连解析。
+- **dnsmasq 的上游查询被 `dns_bypass` 打标绕过 sing-box**（借 sing-box 的 OutputMark
+  → `ip rule 9000` → main 表 → ppp0）。不打这个标记时，本机 **TCP** 53 会被
+  `hijack-dns` 接管并返回 fakeip（2026-11-27 实测：`dig +tcp @223.5.5.5` → 198.19.0.3），
+  dnsmasq 会把假地址缓存下来发给非白名单设备。sing-box 停止后 `ip rule 9000` 随之消失，
+  这个标记不再有路由效果，查询照常直连。
 - **WAN 方式切换后**：sing-box 的 `auto_detect_interface` 会跟踪新默认路由；
   面板在保存上网设置后会提示执行 `sb restart` 以立即重绑出口接口（不执行通常也会自愈）。
 - **`sb update`（每日 04:00）重启 sing-box**：仅影响经 sing-box 的流量数秒，直连流量无感。

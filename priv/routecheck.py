@@ -30,8 +30,11 @@ DebRT 生成的 `00-dert-dns.json`（排在前面抢 bypass）、以及每台设
 
 ## 已知边界
 
-- 假设流量来自白名单设备（TCP 会被 nft 重定向进 sing-box）。非白名单设备根本
-  不进 sing-box，答案里的 `nft` 提示会说明这一点。
+- 假设流量来自白名单设备（TCP 会被 nft 重定向进 sing-box）。非白名单设备与
+  sing-box 零耦合：TCP 不进 tun，DNS 也由 dnsmasq 用运营商上游真实解析
+  （`dert_dns` 的 pre 链按 MAC 分流，v0.1.65 起方向就是「白名单进 sing-box、
+  其余进 dnsmasq」；dnsmasq 自己的上游查询另由 `dns_bypass` 打标绕过 tun）。
+  所以本工具的结论只对白名单设备成立。
 - 只按 TCP 求值；ICMP/UDP 的规则（network: icmp）不参与。
 - 域名同时有 A 与 AAAA 时会分别求值，结论不一致就都列出来（双栈走不同出口
   是真实存在的情况）。

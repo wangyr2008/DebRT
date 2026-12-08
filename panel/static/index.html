@@ -471,7 +471,7 @@
                 <button class="ru-btn primary" id="btn-route-lookup">查询</button>
               </div>
               <div id="route-result" hidden></div>
-              <div class="ru-hint" id="route-hint">按「白名单设备」的路径推导：DNS 用哪个服务器 → 拿到什么地址 → 命中哪条路由规则 → 落到哪个节点。非白名单设备的 TCP 不进 sing-box，只有 DNS 会经过它。首次查询会从配置里的地址下载规则集（约 300KB），之后本地缓存 7 天；换了订阅想立刻对齐可<button class="ru-linkbtn muted" id="btn-route-refresh">刷新规则集</button>。</div>
+              <div class="ru-hint" id="route-hint">按「白名单设备」的路径推导：DNS 用哪个服务器 → 拿到什么地址 → 命中哪条路由规则 → 落到哪个节点。非白名单设备与 sing-box 零耦合：TCP 不被 tun 接管，DNS 由 dnsmasq 用运营商上游真实解析（v0.1.65 起），整台设备直连。首次查询会从配置里的地址下载规则集（约 300KB），之后本地缓存 7 天；换了订阅想立刻对齐可<button class="ru-linkbtn muted" id="btn-route-refresh">刷新规则集</button>。</div>
             </div>
 
             <!-- Tailscale：sing-box endpoint 托管（只读；未配置自动隐藏） -->
