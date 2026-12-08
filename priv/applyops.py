@@ -750,6 +750,18 @@ def retire_old_prefixes():
         _sh([sys.executable, script], timeout=30)
 
 
+def purge_stale_v6():
+    """IPv6 关闭时清掉 br-lan / ppp0 上残留的全局地址（v0.1.152）。
+
+    关闭 IPv6 之后没人续期，那些 GUA 会按 valid_lft 自己死掉；这里提前清，是
+    为了消掉「重开 IPv6 时新旧地址并存」的窗口（2026-11-14「开关一次地址翻倍」）。
+    IPv6 开着时脚本自己会跳过，所以两条路径都能无脑调。详见 priv/v6-purge.py。
+    """
+    script = os.path.join(LIB, "v6-purge.py")
+    if os.path.isfile(script):
+        _sh([sys.executable, script], timeout=30)
+
+
 def apply_all(convergent=False):
     privlib.require_root()
     os.makedirs(_fs("/run/dert-dns"), exist_ok=True)
@@ -820,6 +832,7 @@ def apply_all(convergent=False):
             # 其中 etc/ppp/chap-secrets 是明文宽带密码（真机 2026-11-09 实测）。
             shutil.rmtree(stage, ignore_errors=True)
             retire_old_prefixes()
+            purge_stale_v6()
             ok_out(message="无漂移，运行时已确认", converged=True)
             return
 
@@ -847,6 +860,7 @@ def apply_all(convergent=False):
     refresh_dns_fragment()
     ensure_own_units()
     retire_old_prefixes()
+    purge_stale_v6()
     # 服务没起来就不能报成功：备份恢复/恢复出厂都靠这条流水线的退出码决定
     # 是否回滚。以前这里把 run_actions 的返回值丢掉、wait_dnsmasq 的结果也不看，
     # 于是「恢复了一份网口名不匹配的备份」会提示「已恢复并生效」，设备直接失联。

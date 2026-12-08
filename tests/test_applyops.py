@@ -28,6 +28,12 @@ import support
 FAKE = """#!/bin/sh
 n=$(basename "$0")
 echo "$n $*" >> "$FAKELOG"
+if [ "$n" = ip ]; then
+  # 只有测试显式放了 ip.<dev>.out 才输出地址（v6-purge 用），其余保持空输出
+  for a in "$@"; do
+    if [ -f "$FAKEDIR/ip.$a.out" ]; then cat "$FAKEDIR/ip.$a.out"; fi
+  done
+fi
 if [ "$n" = systemctl ] && [ "${1:-}" = list-unit-files ]; then exit 1; fi
 if [ "$n" = systemctl ]; then
   for a in "$@"; do last="$a"; done
@@ -61,7 +67,7 @@ class Sandbox:
                 f.write(FAKE)
             os.chmod(p, 0o755)
         # 真实的生成器与清理器用软链接进来：让整条流水线真跑，而不是打桩
-        for name in ("netgen.py", "cleanup.py", "validate.py"):
+        for name in ("netgen.py", "cleanup.py", "validate.py", "v6-purge.py"):
             os.symlink(os.path.join(support.PRIV, name), os.path.join(self.bindir, name))
         os.environ["PATH"] = self.bindir + ":" + (self.old_path or "")
 
@@ -99,10 +105,15 @@ class Sandbox:
         """让某个 systemd 单元单独返回失败（不影响其他单元）。"""
         with open(os.path.join(self.bindir, "rc.unit." + unit), "w") as f:
             f.write(str(code))
-
     def rc(self, name, code):
         with open(os.path.join(self.bindir, "rc." + name), "w") as f:
             f.write(str(code))
+
+    def ip_out(self, dev, text):
+        """让假 `ip` 对这个设备输出指定内容（v6-purge 的解析靠它）。"""
+        with open(os.path.join(self.bindir, "ip.%s.out" % dev), "w",
+                  encoding="utf-8") as f:
+            f.write(text)
 
     def close(self):
         if self.old_fs is None:
@@ -341,6 +352,30 @@ class Convergent(unittest.TestCase):
                          "无漂移分支不得 start/restart dnsmasq（与启动排序死锁）")
         self.assertFalse([d for d in os.listdir(os.path.join(self.s.td, "run/dert"))
                           if d.startswith("stage.")], "无漂移提前返回前必须删 stage")
+
+    def test_no_drift_purges_stale_v6_when_disabled(self):
+        """无漂移分支也要清残留 GUA（v0.1.152）。
+
+        关闭 IPv6 后没人续期（真机 Δvalid 74896s vs Δ墙钟 74931s，1:1），地址会
+        按 valid_lft 自己死；提前清是为了消掉「重开 IPv6 时新旧并存」的窗口。
+        这条同时锁「applyops 真的调了 v6-purge.py」——脚本自身的行为见
+        test_v6_purge.py，两边缺一条都会留下「加了但没接上」的静默故障。
+        """
+        self.s.ip_out("br-lan",
+                      "6: br-lan: <UP>\n"
+                      "    inet6 2409:8a5e:a68:4941::1/64 scope global deprecated\n"
+                      "    inet6 fe80::1/64 scope link\n")
+        self.s.ip_out("ppp0",
+                      "64: ppp0: <UP>\n"
+                      "    inet6 2409:8a5e:a68:4940::1/64 scope global deprecated\n"
+                      "    inet6 fe80::2 peer fe80::3/128 scope link nodad\n")
+        rc, out = run(self.s.a.apply_all, convergent=True)
+        self.assertEqual(rc, 0, out)
+        calls = self.s.calls()
+        self.assertIn("ip -6 addr del 2409:8a5e:a68:4940::1/64 dev ppp0", calls)
+        self.assertIn("ip -6 addr del 2409:8a5e:a68:4941::1/64 dev br-lan", calls)
+        self.assertFalse([c for c in calls if "fe80" in c and "addr del" in c],
+                         "fe80:: 是链路本地，删了协议栈就不工作")
 
     def test_mode_drift_triggers_full_deploy(self):
         """只改权限不改内容，也算漂移。
