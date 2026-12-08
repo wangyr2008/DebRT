@@ -165,7 +165,8 @@ def parse_target(raw):
                 host = host.encode("idna").decode("ascii")
             except UnicodeError:
                 P.die("RC_BAD", "中文域名转换失败", "请直接填写 punycode 形式（xn--…）")
-        if not RE_DOMAIN.match(host):
+        if not RE_DOMAIN.match(host) or host.startswith("-"):
+            # 前导 - 会被下游的 `sing-box rule-set match` 当成命令行开关
             P.die("RC_BAD", "主机名包含不支持的字符", "示例：www.google.com")
         if any(len(lb) > 63 for lb in host.split(".")):
             P.die("RC_BAD", "域名标签过长", "单个标签不能超过 63 个字符")
