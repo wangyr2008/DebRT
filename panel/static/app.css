@@ -7,7 +7,7 @@ html, body { margin: 0; padding: 0; }
    （登录页副标题从「管理后台」变成「管理后台 · vX」）那行字就会跳一下。
    v0.1.155 先用的 100%，iOS 15 Safari 上没挡住（真机复现：刚打开大、一秒内缩回），
    改用 none —— 语义就是「不要调整」，WebKit 认这个值。字号只由这里写的 CSS 决定。 */
-html { -webkit-text-size-adjust: none; text-size-adjust: none; }
+html, body { -webkit-text-size-adjust: none; text-size-adjust: none; }
 body { background: var(--ru-bg, #f5f5f7); }
 
 #router-ui{
@@ -44,11 +44,12 @@ body { background: var(--ru-bg, #f5f5f7); }
   position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto;background:var(--ru-bg)}
 #router-ui .ru-brand{display:flex;align-items:center;gap:11px;padding:0 8px 20px}
 /* 品牌图标（v0.1.154）：与标签页 / 主屏图标同一张图的内联 SVG 版——白底圆角方块 + 吉祥物 d。
-   按 iOS 应用图标的样子做：**不描边**，靠 drop-shadow 跟背景分开（drop-shadow 跟着 SVG 的
-   透明度走，圆角自然，不用再算一份 border-radius；深色下白块靠亮度本身就够，阴影看不见也无妨）。
-   图本身不分主题，所以不再有 dl-light / dl-dark 两套；尺寸只由 .ru-brandicon 决定。 */
-#router-ui .ru-brandicon{width:36px;height:36px;flex:none;
-  filter:drop-shadow(0 1px 1px rgba(0,0,0,.10)) drop-shadow(0 2px 5px rgba(0,0,0,.10))}
+   按 iOS 应用图标的样子做：**不描边**，靠阴影跟背景分开。
+   v0.1.157：阴影由 filter:drop-shadow 改回 box-shadow。iOS 15 Safari 上，filter 会让
+   元素进合成层，真机出现过「登录页那行字刚打开是大的、一秒内缩回」的怪象；box-shadow
+   同样跟 border-radius 走，不触发合成层。圆角按 SVG 的 rx 等比换算（36 × 14/64 ≈ 7.9px）。 */
+#router-ui .ru-brandicon{width:36px;height:36px;flex:none;border-radius:7.9px;
+  box-shadow:0 1px 1px rgba(0,0,0,.10), 0 2px 5px rgba(0,0,0,.10)}
 #router-ui .ru-brandicon svg{display:block;width:100%;height:100%}
 #router-ui .ru-brandtext b{display:block;font-size:14.5px;font-weight:600;letter-spacing:-.01em;line-height:1.2}
 #router-ui .ru-brandtext small{display:block;font-size:11.5px;line-height:1.2;color:var(--ru-text2);margin-top:1px}
@@ -67,13 +68,17 @@ body { background: var(--ru-bg, #f5f5f7); }
   background:radial-gradient(1200px 600px at 50% -10%, rgba(0,113,227,.08), transparent 60%), var(--ru-bg)}
 #router-ui .ru-lcard{width:400px;max-width:100%;background:var(--ru-card);border:1px solid var(--ru-line);border-radius:18px;box-shadow:var(--ru-shadow);padding:34px 32px 26px;text-align:center}
 /* 登录页：图标与侧栏同一张图，58px。白块落在**白卡片**上，阴影得比侧栏更实一点才立得住
-   （侧栏底色是 #f5f5f7，本来就有对比）。不用 border-radius —— drop-shadow 跟着 SVG 的
-   alpha 走，透明四角不会露成方块。 */
-#router-ui .ru-lcard .ru-llogo{width:58px;height:58px;margin:0 auto 14px;
-  filter:drop-shadow(0 1px 2px rgba(0,0,0,.14)) drop-shadow(0 6px 14px rgba(0,0,0,.13))}
+   （侧栏底色是 #f5f5f7，本来就有对比）。圆角 58 × 14/64 ≈ 12.7px；用 box-shadow 不用
+   filter，理由见 .ru-brandicon 上面那段。 */
+#router-ui .ru-lcard .ru-llogo{width:58px;height:58px;margin:0 auto 14px;border-radius:12.7px;
+  box-shadow:0 1px 2px rgba(0,0,0,.14), 0 6px 14px rgba(0,0,0,.13)}
 #router-ui .ru-llogo svg{display:block;width:100%;height:100%}
 #router-ui .ru-lcard h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.02em}
-#router-ui .ru-lsub{font-size:12.5px;color:var(--ru-text2);margin-top:4px}
+/* 登录页副标题：全站字号最小的一行，也是唯一「加载后被 JS 写一次」的文字。
+   除了 html 上的 text-size-adjust，这里再显式声明一次——WebKit 的文字自动放大是按
+   元素自己的计算样式判断的，只写在 html 上不保险（iOS 15 真机验证过）。 */
+#router-ui .ru-lsub{font-size:12.5px;color:var(--ru-text2);margin-top:4px;
+  -webkit-text-size-adjust:none;text-size-adjust:none}
 #router-ui .ru-lcard form{text-align:left;margin-top:24px}
 #router-ui .ru-lcard .ru-in{height:42px;font-size:14px}
 #router-ui .ru-lcard .ru-btn{width:100%;height:42px;font-size:14px;margin-top:16px;justify-content:center}
@@ -229,7 +234,7 @@ body { background: var(--ru-bg, #f5f5f7); }
 /* 窄屏头部：图标 + DebRT + 版本号。文字与版本号按基线对齐（同一行文字共用一条基线，
    与字体无关），图标单独居中——早先用 padding 凑，换字体就会错位。 */
 #router-ui .ru-mhead .ru-mbrand{display:flex;align-items:baseline;gap:10px}
-#router-ui .ru-mhead .ru-brandicon{width:30px;height:30px;align-self:center}
+#router-ui .ru-mhead .ru-brandicon{width:30px;height:30px;border-radius:6.6px;align-self:center}
 #router-ui .ru-mtitle{font-size:26px;font-weight:700;letter-spacing:-.02em;line-height:1.15;padding:0 2px}
 #router-ui .ru-mver{font-size:12.5px;font-weight:500;color:var(--ru-text2)}
 #router-ui .ru-mhead .ru-nav{flex-direction:row;overflow-x:auto;gap:8px;padding:12px 2px 6px;scrollbar-width:none}

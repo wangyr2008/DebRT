@@ -1725,4 +1725,32 @@ function startSession() {
 $id("ru-boot-retry").addEventListener("click", function () { bootTries = 0; startSession(); });
 startSession();
 
+/* ===================== 现场诊断（?diag=1） =====================
+ * iOS 15 Safari 上「管理后台 · vX」那行会先大后小，桌面端、模拟器都复现不出来，
+ * 只能让页面自己把变化记下来：每 50ms 采一次字号 / 缩放 / 视口宽 / 卡片可见性，
+ * 只在值变化时追加一行，8 秒后停。截一张图就能判断是字号被改了、页面缩放了，
+ * 还是视口宽度变了。只在 URL 带 ?diag=1 时出现，平时完全不影响页面。
+ * 定位完这段就删。 */
+if (location.search.indexOf("diag=1") >= 0) {
+  var dbox = document.createElement("pre");
+  dbox.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99999;margin:0;padding:8px;" +
+    "font:11px/1.45 ui-monospace,Menlo,monospace;background:rgba(0,0,0,.85);color:#6f6;white-space:pre-wrap";
+  document.body.appendChild(dbox);
+  var dT0 = Date.now(), dLast = "", dLines = [];
+  var dTick = setInterval(function () {
+    var el = $id("ru-lsub"), vv = window.visualViewport, card = document.querySelector(".ru-lcard");
+    var cur = "fs=" + (el ? getComputedStyle(el).fontSize : "-") +
+      " scale=" + (vv ? vv.scale.toFixed(3) : "-") +
+      " vw=" + document.documentElement.clientWidth +
+      " cardW=" + (card ? Math.round(card.getBoundingClientRect().width) : "-") +
+      " login=" + (loginEl.hidden ? "hidden" : "shown");
+    if (cur !== dLast) {
+      dLines.push((Date.now() - dT0) + "ms " + cur);
+      dLast = cur;
+      dbox.textContent = dLines.join("\n");
+    }
+    if (Date.now() - dT0 > 8000) clearInterval(dTick);
+  }, 50);
+}
+
 })();
