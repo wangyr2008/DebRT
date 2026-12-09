@@ -1723,23 +1723,31 @@ function startSession() {
 }
 
 $id("ru-boot-retry").addEventListener("click", function () { bootTries = 0; startSession(); });
-startSession();
 
 /* ===================== 现场诊断（?diag=1） =====================
- * iOS 15 Safari 上「管理后台 · vX」那行会先大后小，桌面端、模拟器都复现不出来，
- * 只能让页面自己把变化记下来：每 50ms 采一次字号 / 缩放 / 视口宽 / 卡片可见性，
- * 只在值变化时追加一行，8 秒后停。截一张图就能判断是字号被改了、页面缩放了，
- * 还是视口宽度变了。只在 URL 带 ?diag=1 时出现，平时完全不影响页面。
+ * iOS 15 Safari 上「管理后台 · vX」那行会先大后小，桌面端、模拟器都复现不出来。
+ * 关键是**必须在 startSession 之前开始采样**：上一版放在后面，第一条样本已是 51ms，
+ * 变化发生在它之前，什么都没记到。
+ * 现在按帧采样（rAF）+ 每 50ms 兜底，并且不只记 font-size —— 浏览器的文字自动放大
+ * 是渲染层的调整，getComputedStyle().fontSize 仍然是 12.5px，看不出来；要记**文字实际
+ * 渲染出来的宽度**（Range 的 rect）才抓得到。8 秒后停。只在 URL 带 ?diag=1 时执行。
  * 定位完这段就删。 */
 if (location.search.indexOf("diag=1") >= 0) {
   var dbox = document.createElement("pre");
   dbox.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99999;margin:0;padding:8px;" +
     "font:11px/1.45 ui-monospace,Menlo,monospace;background:rgba(0,0,0,.85);color:#6f6;white-space:pre-wrap";
   document.body.appendChild(dbox);
-  var dT0 = Date.now(), dLast = "", dLines = [];
-  var dTick = setInterval(function () {
+  var dT0 = Date.now(), dLast = "", dLines = [], dN = 0;
+  var dSample = function () {
     var el = $id("ru-lsub"), vv = window.visualViewport, card = document.querySelector(".ru-lcard");
-    var cur = "fs=" + (el ? getComputedStyle(el).fontSize : "-") +
+    var w = "-", h = "-";
+    if (el && el.firstChild) {           /* 文字实际渲染尺寸：自动放大/字体替换都会改它 */
+      var rg = document.createRange();
+      rg.selectNodeContents(el);
+      var rc = rg.getBoundingClientRect();
+      w = Math.round(rc.width); h = Math.round(rc.height);
+    }
+    var cur = "fs=" + (el ? getComputedStyle(el).fontSize : "-") + " tw=" + w + "x" + h +
       " scale=" + (vv ? vv.scale.toFixed(3) : "-") +
       " vw=" + document.documentElement.clientWidth +
       " cardW=" + (card ? Math.round(card.getBoundingClientRect().width) : "-") +
@@ -1749,8 +1757,16 @@ if (location.search.indexOf("diag=1") >= 0) {
       dLast = cur;
       dbox.textContent = dLines.join("\n");
     }
-    if (Date.now() - dT0 > 8000) clearInterval(dTick);
+    dN++;
+    if (dN < 180) requestAnimationFrame(dSample);          /* 前 3 秒逐帧 */
+  };
+  dSample();
+  var dTick = setInterval(function () {
+    if (Date.now() - dT0 > 8000) { clearInterval(dTick); return; }
+    dSample();
   }, 50);
 }
+
+startSession();
 
 })();

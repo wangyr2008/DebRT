@@ -75,9 +75,12 @@ body { background: var(--ru-bg, #f5f5f7); }
 #router-ui .ru-llogo svg{display:block;width:100%;height:100%}
 #router-ui .ru-lcard h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.02em}
 /* 登录页副标题：全站字号最小的一行，也是唯一「加载后被 JS 写一次」的文字。
-   除了 html 上的 text-size-adjust，这里再显式声明一次——WebKit 的文字自动放大是按
-   元素自己的计算样式判断的，只写在 html 上不保险（iOS 15 真机验证过）。 */
-#router-ui .ru-lsub{font-size:12.5px;color:var(--ru-text2);margin-top:4px;
+   1) html/body 上已声明 text-size-adjust，这里再显式声明一次——WebKit 的文字自动放大
+      按元素自己的计算样式判断，只写在 html 上不保险（iOS 15 真机验证过）。
+   2) display:inline-block 让盒子宽度贴着文字：自动放大的启发式是「块很宽、文字很短」
+      才放大，盒子贴住文字后这个比例恒为 1，从机制上让它无从下手。
+      卡片是 text-align:center，所以视觉上仍是居中，没有位移。 */
+#router-ui .ru-lsub{display:inline-block;font-size:12.5px;color:var(--ru-text2);margin-top:4px;
   -webkit-text-size-adjust:none;text-size-adjust:none}
 #router-ui .ru-lcard form{text-align:left;margin-top:24px}
 #router-ui .ru-lcard .ru-in{height:42px;font-size:14px}
