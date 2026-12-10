@@ -1691,24 +1691,44 @@ function bootSet(state, text, hint) {
   $id("ru-boot-text").textContent = text;
 }
 
+/* 等系统中文的度量稳定下来（原因见 startSession 里那段注释）。
+   做法：拿一个隐藏探针（visibility:hidden 仍然参与排版）量它的行高，连续 3 次不变
+   才算稳定；最多等 1 秒。不依赖 document.fonts —— 系统字体不走 FontFaceSet，
+   ready 早就 resolve 了，测不出来。 */
+function whenFontStable(cb) {
+  var probe = document.createElement("span");
+  probe.textContent = "管理后台";
+  probe.style.cssText = "position:absolute;left:-9999px;top:0;visibility:hidden;" +
+    "font-size:12.5px;line-height:normal";
+  document.body.appendChild(probe);
+  var t0 = Date.now(), last = -1, same = 0;
+  (function tick() {
+    var h = probe.getBoundingClientRect().height;
+    same = (Math.abs(h - last) < 0.01) ? same + 1 : 0;
+    last = h;
+    if (same >= 3 || Date.now() - t0 > 1000) { probe.remove(); cb(); return; }
+    setTimeout(tick, 50);
+  })();
+}
+
 function startSession() {
   if (bootTimer) { clearTimeout(bootTimer); bootTimer = null; }
   bootSet("busy", bootTries ? "正在重新连接路由器…（第 " + bootTries + " 次）" : "正在连接路由器…");
   API.get("/api/session").then(function (s) {
     bootTries = 0;
-    /* 先写文字、再显示登录卡，顺序不能反（v0.1.156 真机）：先 setLogged 再改
-       textContent，这张卡会以「管理后台」四个字先做一次布局，iOS 按短文本估出的
-       放大倍数要等下一次重排才掉回去——表现就是「刚打开那行是大的，一秒内缩回」。
-       文本已经对了就不写，免得凭空制造一次重排。 */
+    /* 版本号已由面板直出进 HTML（v0.1.161），这里只在内容不同时兜底写一次。 */
     if (s.version) {
-      /* 会话里就带版本：登录后落在非「概览」页时，status 轮询还没跑，
-         版本号也不该空着（真机：刷新后停在设备列表，头部空白） */
       setVersion(s.version);
       var sub = $id("ru-lsub");
       var want = "管理后台 · v" + s.version;
       if (sub && sub.textContent !== want) sub.textContent = want;
     }
-    setLogged(s.logged);
+    /* 等中文度量稳定再显示（v0.1.162 真机）：iOS 15 Safari 的系统中文是「首次使用才
+       激活」的——先按衬线回退排一遍，约 800ms 后才换成苹方，行高从 17 掉到 16。
+       衬线那版看着大一圈，整张卡的中文都会跟着缩一下，只是那行最小最显眼。
+       稳定了再显示，卡片一出来就是最终样子；最多等 1 秒，超时照常显示。 */
+    bootSet("busy", "正在准备界面…");
+    whenFontStable(function () { setLogged(s.logged); });
   }).catch(function (err) {
     if (err && err.code) { setLogged(false); return; }
     bootTries++;
@@ -1757,6 +1777,7 @@ if (location.search.indexOf("diag=1") >= 0) {
     }
     var cur = "fs=" + (el ? getComputedStyle(el).fontSize : "-") + " tw=" + w + "x" + h +
       " lw=" + lw +
+      " fonts=" + (document.fonts ? document.fonts.status : "-") +
       " scale=" + (vv ? vv.scale.toFixed(3) : "-") +
       " vw=" + document.documentElement.clientWidth +
       " cardW=" + (card ? Math.round(card.getBoundingClientRect().width) : "-") +
