@@ -1747,7 +1747,16 @@ if (location.search.indexOf("diag=1") >= 0) {
       var rc = rg.getBoundingClientRect();
       w = Math.round(rc.width); h = Math.round(rc.height);
     }
+    /* lw：同一张卡里另一行静态中文（「管理密码」）。副标题变而它不变 → 是那行自己的
+       字体被替换；两行一起变 → 整页字体在换。这一个数就能分开两种病因。 */
+    var lw = "-", lb = document.querySelector(".ru-flabel");
+    if (lb && lb.firstChild) {
+      var rg2 = document.createRange();
+      rg2.selectNodeContents(lb);
+      lw = Math.round(rg2.getBoundingClientRect().width);
+    }
     var cur = "fs=" + (el ? getComputedStyle(el).fontSize : "-") + " tw=" + w + "x" + h +
+      " lw=" + lw +
       " scale=" + (vv ? vv.scale.toFixed(3) : "-") +
       " vw=" + document.documentElement.clientWidth +
       " cardW=" + (card ? Math.round(card.getBoundingClientRect().width) : "-") +

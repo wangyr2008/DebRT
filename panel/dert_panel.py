@@ -23,6 +23,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E40
 
 MAX_BODY = 128 * 1024 * 1024  # 上传上限 128MB
 
+# 登录页副标题里的版本号改成**服务端直出**（v0.1.161）。
+# 原因：iOS 15 Safari 上，页面显示之后再由 JS 插入的文字会先按回退字体排一遍，约 800ms
+# 后才换成目标字体——真机表现就是那行字「刚打开是大的、一秒内缩回」。文字一开始就在
+# HTML 里，字体在首次排版时就定下来，没有这一跳。JS 那边仍然保留兜底（内容不同才写），
+# 所以标记串哪天被改版改掉也只是退回旧行为，不会白屏。
+SUB_MARK = '<div class="ru-lsub" id="ru-lsub">管理后台</div>'
+SUB_TPL = '<div class="ru-lsub" id="ru-lsub">管理后台 · v%s</div>'
+
+
+def index_html(html: str, ver: str) -> str:
+    """把登录页副标题的版本号直接写进 HTML。ver 为空或标记串不存在时原样返回。"""
+    if not ver or SUB_MARK not in html:
+        return html
+    return html.replace(SUB_MARK, SUB_TPL % ver)
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -142,10 +157,7 @@ class Handler(BaseHTTPRequestHandler):
     def _static(self):
         path = self.path.split("?", 1)[0].split("#", 1)[0]
         if path in ("/", "/index.html", "/login"):
-            if not os.path.exists(os.path.join(STATIC_DIR, "index.html")):
-                self._send_json({"ok": False, "code": "NO_STATIC", "message": "前端资源缺失", "hint": "请重新运行 install.sh"}, 500)
-                return
-            self._file(os.path.join(STATIC_DIR, "index.html"))
+            self._index()
             return
         # 图标：浏览器/系统会绕过 <link rel="icon"> 直接请求这些固定路径（Safari 恢复
         # 后台标签、iOS「添加到主屏」时尤其如此）。以前它们落到下面的 _redirect("/")，
@@ -166,6 +178,19 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "code": "NOT_FOUND", "message": "资源不存在"}, 404)
             return
         self._file(full)
+
+    def _index(self):
+        """首页：读 index.html，把版本号直出进登录页副标题（见 SUB_MARK 的注释）。"""
+        full = os.path.join(STATIC_DIR, "index.html")
+        try:
+            with open(full, encoding="utf-8") as f:
+                html = f.read()
+        except OSError:
+            self._send_json({"ok": False, "code": "NO_STATIC", "message": "前端资源缺失",
+                             "hint": "请重新运行 install.sh"}, 500)
+            return
+        body = index_html(html, api._version()).encode("utf-8")
+        self._send(200, body, "text/html; charset=utf-8", cache="no-cache")
 
     def _file(self, full):
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
