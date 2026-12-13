@@ -2,11 +2,11 @@
    另补充真实应用需要的 toast / spinner / 禁用态 / 登录页背景。 */
 
 html, body { margin: 0; padding: 0; }
-/* 关掉移动端的「文字自动放大」（iOS/Android 都会做，叫 text autosizing / font boosting）：
-   它按块宽和文字长度估一个倍数，给偏小的字放大——估算是会变的，所以文本一变长
-   （登录页副标题从「管理后台」变成「管理后台 · vX」）那行字就会跳一下。
-   v0.1.155 先用的 100%，iOS 15 Safari 上没挡住（真机复现：刚打开大、一秒内缩回），
-   改用 none —— 语义就是「不要调整」，WebKit 认这个值。字号只由这里写的 CSS 决定。 */
+/* 关掉浏览器的「文字自动放大」（text autosizing），字号只由 CSS 决定。
+   订正（v0.1.163）：这条是 v0.1.155/156 为「登录页版本号那行会跳」加的，当时判断是
+   自动放大在作怪。iPhone 真机逐帧取证否定了这个判断——computed font-size 全程 12.5px，
+   跳的另有原因，见 .ru-lsub 的注释。本版不动这条（它没引起问题），只把说明改对，
+   免得下一个人再沿着「自动放大」去查。 */
 html, body { -webkit-text-size-adjust: none; text-size-adjust: none; }
 body { background: var(--ru-bg, #f5f5f7); }
 
@@ -74,13 +74,23 @@ body { background: var(--ru-bg, #f5f5f7); }
   box-shadow:0 1px 2px rgba(0,0,0,.14), 0 6px 14px rgba(0,0,0,.13)}
 #router-ui .ru-llogo svg{display:block;width:100%;height:100%}
 #router-ui .ru-lcard h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.02em}
-/* 登录页副标题：全站字号最小的一行，也是唯一「加载后被 JS 写一次」的文字。
-   1) html/body 上已声明 text-size-adjust，这里再显式声明一次——WebKit 的文字自动放大
-      按元素自己的计算样式判断，只写在 html 上不保险（iOS 15 真机验证过）。
-   2) display:inline-block 让盒子宽度贴着文字：自动放大的启发式是「块很宽、文字很短」
-      才放大，盒子贴住文字后这个比例恒为 1，从机制上让它无从下手。
-      卡片是 text-align:center，所以视觉上仍是居中，没有位移。 */
+/* 登录页副标题：全站唯一在 12.5px 上混排「中文 + 数字」的一行，也是 iOS 上唯一会跳的一行。
+   **font-family 必须把 "PingFang SC" 放在最前**，别顺手删（v0.1.163，守卫 P3-38）。
+   为什么：-apple-system 在 WebKit 里不是一套固定字体，而是「按元素 locale 解析出来的系统
+   UI 字体」（SystemFontDatabaseCoreText 用 CTFontCreateUIFontForLanguage(system, size, lang)
+   创建）。本页 <html lang="zh-CN">，所以这一行的主字体是「中文的那套系统 UI 字体」。
+   iPhone 真机（iOS 15.7）上它并不稳定：页面加载后约 0.7 秒，数字段从 48.81×17 变成
+   47.23×16；冷进程首次加载时，四个汉字的步进还会再变一次（53.04 → 51.00）。这就是
+   「版本号字体停一会儿缩小」。v0.1.155–162 八版都在字号 / 自动放大 / 字体激活上打转，
+   全部无效——变量根本不在那儿。
+   把苹方显式放到最前，这一行每个字形（汉字、数字、间隔号、空格）都来自一个按名字查到的
+   固定字体，不再经过「按 locale 解析」那一步。真机四次加载逐帧无变化；字形与原先的稳态
+   肉眼无差别，只有「·」两侧各宽约 1px。
+   不能只给版本号那一段包 lang="en"：中文那半边仍走系统字体，汉字步进照样会变。
+   没有 PingFang 的平台（Android / Windows / Linux）照旧落到后面的字体，行为不变。
+   display:inline-block 与 text-size-adjust 是 v0.1.155–158 留下的，与本问题无关，未动。 */
 #router-ui .ru-lsub{display:inline-block;font-size:12.5px;color:var(--ru-text2);margin-top:4px;
+  font-family:"PingFang SC",-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Hiragino Sans GB","Helvetica Neue",Arial,sans-serif;
   -webkit-text-size-adjust:none;text-size-adjust:none}
 #router-ui .ru-lcard form{text-align:left;margin-top:24px}
 #router-ui .ru-lcard .ru-in{height:42px;font-size:14px}

@@ -644,23 +644,33 @@ elif not _coarse_fs or min(_coarse_fs) < 16:
 for _k in ("resetViewportZoom", "maximum-scale=1", '"focusout"'):
     if _k not in _app:
         _p38_bad.append("app.js 缺 %s（登录后页面保持放大）" % _k)
-# v0.1.155 真机反馈：移动版登录页停一会儿，「管理后台 · vX」那行会突然变大。
-# 那是浏览器的文字自动放大（text autosizing）——按块宽和文字长度估倍数，文本一变长
-# 就重算。两条都要在：CSS 关掉这套启发式，JS 没放大时别去改 meta（改 meta 本身就会
-# 触发重算）。v0.1.156：100% 在 iOS 15 Safari 上没挡住，必须是 none。
+# 下面三条是 v0.1.155/156 为「登录页版本号那行会跳」加的，当时判断是文字自动放大
+# （text autosizing）在作怪。订正（v0.1.163）：iPhone 真机逐帧取证否定了这个判断——
+# computed font-size、visualViewport.scale、视口宽全程不变，跳的是那一行的字体，
+# 真正的修复在本段末尾。这三条留着（改动本身没问题），文案不再说它们修了跳动。
 if not re.search(r"-webkit-text-size-adjust:\s*none", _css):
-    _p38_bad.append("app.css 缺 -webkit-text-size-adjust:none（100% 在 iOS 15 挡不住小字号自动放大）")
+    _p38_bad.append("app.css 缺 -webkit-text-size-adjust:none（浏览器可能自行改动小字号）")
 if "visualViewport" not in _app:
     _p38_bad.append("resetViewportZoom 不看 visualViewport.scale（没放大也改 viewport meta，"
-                    "会触发文字自动放大重算）")
-# v0.1.156：会话回调必须先写副标题、再 setLogged 显示登录卡。顺序反了，这张卡会以
-# 「管理后台」四个字先做一次布局，iOS 按短文本估出的放大倍数要等下一次重排才掉回去
-# ——真机表现就是「刚打开那行是大的，一秒内缩回」。
+                    "每次输入框失焦都白触发一次重排）")
+# 会话回调先写副标题、再 setLogged：顺序反了，登录卡会先闪一下不带版本号的「管理后台」。
 _sess = re.search(r'API\.get\("/api/session"\)\.then\(function \(s\) \{(.*?)setLogged\(s\.logged\)',
                   _app, re.S)
 if not _sess or "ru-lsub" not in _sess.group(1):
-    _p38_bad.append("会话回调先 setLogged 再写副标题（登录卡会以短文本先布局一次，"
-                    "iOS 上那行字会先大后小）")
+    _p38_bad.append("会话回调先 setLogged 再写副标题（登录卡会先闪一下不带版本号的文案）")
+# v0.1.163——「登录页版本号停一会儿缩小」的真正修复：副标题的 font-family 必须把
+# "PingFang SC" 放在最前。-apple-system 在 WebKit 里是「按元素 locale 解析的系统 UI 字体」，
+# 本页 lang="zh-CN"；iPhone 真机上这个字体在加载后约 0.7 秒会换一次（数字段 48.81×17 →
+# 47.23×16），就是那一跳。显式苹方让这一行不经过「按 locale 解析」那一步。
+# 桌面和模拟器上删掉它也看不出问题，只有真机会复发——所以必须在这里钉住。
+# 取的是「规则里 font-family 的第一个家族」：字体表里本来就有 PingFang（排在 -apple-system
+# 后面），光看"文本里有没有"拦不住它被挪回后面的情况。
+_lsub_rule = re.search(r"#router-ui \.ru-lsub\{([^}]*)\}", _css)
+_lsub_ff = (re.search(r"font-family:\s*([^;]+)", _lsub_rule.group(1))
+            if _lsub_rule else None)
+if not _lsub_ff or not _lsub_ff.group(1).strip().startswith('"PingFang SC"'):
+    _p38_bad.append("登录页副标题没把 \"PingFang SC\" 放在 font-family 最前（iOS 真机上这一行"
+                    "按 lang 解析系统字体，加载后约 0.7 秒版本号会缩小一下）")
 for _k in ('id="ru-boot-text"', 'id="ru-boot-hint"', 'id="ru-boot-retry"'):
     if _k not in _idx:
         _p38_bad.append("启动卡缺 %s（连不上路由器时无路可走）" % _k)

@@ -67,9 +67,8 @@ var zoomTimer = null;
 function resetViewportZoom() {
   var m = document.querySelector('meta[name="viewport"]');
   if (!m) return;
-  /* 没被放大就别动 meta：改写 viewport 会让 iOS 重新跑一遍文字自动放大，
-     小字号（登录页副标题 12.5px）会突然变大且不缩回。scale 已经是 1 时
-     本来也没有「复位」这回事，跳过是安全的。 */
+  /* 没被放大就别动 meta：scale 已经是 1 时本来也没有「复位」这回事，改写 viewport
+     只会白触发一次重排。真被放大（聚焦缩放 / 双指缩放）时照常复位。 */
   var vv = window.visualViewport;
   if (vv && vv.scale && Math.abs(vv.scale - 1) < 0.01) return;
   if (zoomTimer) clearTimeout(zoomTimer);
@@ -1691,26 +1690,6 @@ function bootSet(state, text, hint) {
   $id("ru-boot-text").textContent = text;
 }
 
-/* 等系统中文的度量稳定下来（原因见 startSession 里那段注释）。
-   做法：拿一个隐藏探针（visibility:hidden 仍然参与排版）量它的行高，连续 3 次不变
-   才算稳定；最多等 1 秒。不依赖 document.fonts —— 系统字体不走 FontFaceSet，
-   ready 早就 resolve 了，测不出来。 */
-function whenFontStable(cb) {
-  var probe = document.createElement("span");
-  probe.textContent = "管理后台";
-  probe.style.cssText = "position:absolute;left:-9999px;top:0;visibility:hidden;" +
-    "font-size:12.5px;line-height:normal";
-  document.body.appendChild(probe);
-  var t0 = Date.now(), last = -1, same = 0;
-  (function tick() {
-    var h = probe.getBoundingClientRect().height;
-    same = (Math.abs(h - last) < 0.01) ? same + 1 : 0;
-    last = h;
-    if (same >= 3 || Date.now() - t0 > 1000) { probe.remove(); cb(); return; }
-    setTimeout(tick, 50);
-  })();
-}
-
 function startSession() {
   if (bootTimer) { clearTimeout(bootTimer); bootTimer = null; }
   bootSet("busy", bootTries ? "正在重新连接路由器…（第 " + bootTries + " 次）" : "正在连接路由器…");
@@ -1723,12 +1702,10 @@ function startSession() {
       var want = "管理后台 · v" + s.version;
       if (sub && sub.textContent !== want) sub.textContent = want;
     }
-    /* 等中文度量稳定再显示（v0.1.162 真机）：iOS 15 Safari 的系统中文是「首次使用才
-       激活」的——先按衬线回退排一遍，约 800ms 后才换成苹方，行高从 17 掉到 16。
-       衬线那版看着大一圈，整张卡的中文都会跟着缩一下，只是那行最小最显眼。
-       稳定了再显示，卡片一出来就是最终样子；最多等 1 秒，超时照常显示。 */
-    bootSet("busy", "正在准备界面…");
-    whenFontStable(function () { setLogged(s.logged); });
+    /* 直接显示，不要在这里等字体或延迟（v0.1.162 的 whenFontStable 已删）：它的探针
+       量的是 <body> 上的纯中文，对真正的变化是瞎的，却让每次加载白等 150ms～1 秒。
+       那一行不再跳，靠的是 CSS 把字体定死（见 app.css 的 .ru-lsub）。 */
+    setLogged(s.logged);
   }).catch(function (err) {
     if (err && err.code) { setLogged(false); return; }
     bootTries++;
@@ -1743,59 +1720,6 @@ function startSession() {
 }
 
 $id("ru-boot-retry").addEventListener("click", function () { bootTries = 0; startSession(); });
-
-/* ===================== 现场诊断（?diag=1） =====================
- * iOS 15 Safari 上「管理后台 · vX」那行会先大后小，桌面端、模拟器都复现不出来。
- * 关键是**必须在 startSession 之前开始采样**：上一版放在后面，第一条样本已是 51ms，
- * 变化发生在它之前，什么都没记到。
- * 现在按帧采样（rAF）+ 每 50ms 兜底，并且不只记 font-size —— 浏览器的文字自动放大
- * 是渲染层的调整，getComputedStyle().fontSize 仍然是 12.5px，看不出来；要记**文字实际
- * 渲染出来的宽度**（Range 的 rect）才抓得到。8 秒后停。只在 URL 带 ?diag=1 时执行。
- * 定位完这段就删。 */
-if (location.search.indexOf("diag=1") >= 0) {
-  var dbox = document.createElement("pre");
-  dbox.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99999;margin:0;padding:8px;" +
-    "font:11px/1.45 ui-monospace,Menlo,monospace;background:rgba(0,0,0,.85);color:#6f6;white-space:pre-wrap";
-  document.body.appendChild(dbox);
-  var dT0 = Date.now(), dLast = "", dLines = [], dN = 0;
-  var dSample = function () {
-    var el = $id("ru-lsub"), vv = window.visualViewport, card = document.querySelector(".ru-lcard");
-    var w = "-", h = "-";
-    if (el && el.firstChild) {           /* 文字实际渲染尺寸：自动放大/字体替换都会改它 */
-      var rg = document.createRange();
-      rg.selectNodeContents(el);
-      var rc = rg.getBoundingClientRect();
-      w = Math.round(rc.width); h = Math.round(rc.height);
-    }
-    /* lw：同一张卡里另一行静态中文（「管理密码」）。副标题变而它不变 → 是那行自己的
-       字体被替换；两行一起变 → 整页字体在换。这一个数就能分开两种病因。 */
-    var lw = "-", lb = document.querySelector(".ru-flabel");
-    if (lb && lb.firstChild) {
-      var rg2 = document.createRange();
-      rg2.selectNodeContents(lb);
-      lw = Math.round(rg2.getBoundingClientRect().width);
-    }
-    var cur = "fs=" + (el ? getComputedStyle(el).fontSize : "-") + " tw=" + w + "x" + h +
-      " lw=" + lw +
-      " fonts=" + (document.fonts ? document.fonts.status : "-") +
-      " scale=" + (vv ? vv.scale.toFixed(3) : "-") +
-      " vw=" + document.documentElement.clientWidth +
-      " cardW=" + (card ? Math.round(card.getBoundingClientRect().width) : "-") +
-      " login=" + (loginEl.hidden ? "hidden" : "shown");
-    if (cur !== dLast) {
-      dLines.push((Date.now() - dT0) + "ms " + cur);
-      dLast = cur;
-      dbox.textContent = dLines.join("\n");
-    }
-    dN++;
-    if (dN < 180) requestAnimationFrame(dSample);          /* 前 3 秒逐帧 */
-  };
-  dSample();
-  var dTick = setInterval(function () {
-    if (Date.now() - dT0 > 8000) { clearInterval(dTick); return; }
-    dSample();
-  }, 50);
-}
 
 startSession();
 
