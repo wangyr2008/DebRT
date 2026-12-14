@@ -7,6 +7,38 @@
 
 ## [Unreleased]
 
+## [0.1.164] - 2026-12-14
+
+> 侧边栏的 8 个图标（7 个导航项 + 退出登录）从 lucide 描边图标换成 Apple 官方
+> SF Symbols 的矢量路径。路径取自 macOS 13 自带的 SF Symbols 4（CoreGlyphs.bundle），
+> 不是手描仿制品；面板其余位置的 lucide 图标不动。
+
+### Changed
+
+- **侧边栏图标换成 SF Symbols**：`gauge`（系统概览）、`globe`（网络设置）、
+  `macbook.and.iphone`（设备列表）、`lock.shield`（安全中心）、`shippingbox`（容器管理）、
+  `wrench.and.screwdriver`（其他工具）、`externaldrive.badge.timemachine`（备份与升级）、
+  `rectangle.portrait.and.arrow.right`（退出登录）。对应关系沿用原来的图标语义
+  （仪表盘 / 地球 / 电脑+手机 / 盾牌 / 箱子 / 扳手 / 备份盘 / 退出门）。
+  - 导出参数：`glyphSize=Large`、`glyphWeight=Medium`，1 单位 = 1pt，统一居中放进 24×22
+    画布；保留各符号的原生宽高（`macbook.and.iphone` 更宽、`lock.shield` 更窄），
+    不逐个裁切拉满，同一字号下的视觉大小与 Apple 系统界面一致。
+  - `icons.js` 新增 `SR_SF_ICONS`（键名即 SF Symbols 官方名称；`gauge` 在 SF Symbols 4
+    里是 `gauge.medium` 的别名），`srRenderIcons()` 同时渲染 `[data-lucide]` 与 `[data-sf]`。
+    图标是填充风格（`fill="currentColor"`，无描边），颜色跟随 `.ru-navitem` /
+    `.active` 的 `color`，深色模式与选中态不用另写一套。
+  - 布局：侧栏图标槽 17px → 24×22px（`gap` 10px → 8px），文字起始位置右移 5px；
+    退出按钮内图标 18×16.5px（字形约 14px，与原来的 14px lucide 等大）。
+  - 不再使用的 8 个 lucide 定义（`gauge` / `globe` / `monitor-smartphone` / `shield` /
+    `container` / `wrench` / `database-backup` / `log-out`）从 `SR_ICONS` 删除。
+- `app.css?v=28 → 29`、`icons.js?v=14 → 15`。
+
+### Added
+
+- 守卫 P3-52：侧边栏 8 个 `data-sf` 名称必须都能在 `SR_SF_ICONS` 里找到定义，path 只含
+  合法 SVG 命令且坐标不超出 24×22 画布；渲染器视口、CSS 的 24×22 尺寸与选中态颜色
+  也必须就位。解析产物而非查源码文本，不进字符串断言预算（仍 138/138）。
+
 ## [0.1.163] - 2026-12-13
 
 > 0.1.155–162 八版都没治住「移动版登录页版本号字体停一会儿缩小」。这次不再靠猜：做了

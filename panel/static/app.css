@@ -54,11 +54,14 @@ body { background: var(--ru-bg, #f5f5f7); }
 #router-ui .ru-brandtext b{display:block;font-size:14.5px;font-weight:600;letter-spacing:-.01em;line-height:1.2}
 #router-ui .ru-brandtext small{display:block;font-size:11.5px;line-height:1.2;color:var(--ru-text2);margin-top:1px}
 #router-ui .ru-nav{display:flex;flex-direction:column;gap:2px}
-#router-ui .ru-navitem{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;color:var(--ru-text);font-family:inherit;font-size:13.5px;font-weight:500;padding:9px 11px;border-radius:9px;cursor:pointer;text-align:left}
-#router-ui .ru-navitem .lucide{width:17px;height:17px;color:var(--ru-text2)}
+/* 侧栏图标（v0.1.164）：Apple SF Symbols（icons.js 的 SR_SF_ICONS），24×22 画布、1 单位 = 1pt。
+   画布固定不变、符号保留原生宽高（macbook.and.iphone 更宽、lock.shield 更窄），
+   所以各行文字左对齐；不要按图标逐个裁切或拉满 24×22，那样同一字号下大小会失真。 */
+#router-ui .ru-navitem{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;color:var(--ru-text);font-family:inherit;font-size:13.5px;font-weight:500;padding:9px 11px;border-radius:9px;cursor:pointer;text-align:left}
+#router-ui .ru-navitem .sf-sym{width:24px;height:22px;flex:none;color:var(--ru-text2)}
 #router-ui .ru-navitem:hover{background:var(--ru-fill)}
 #router-ui .ru-navitem.active{background:var(--ru-blue);color:#fff}
-#router-ui .ru-navitem.active .lucide{color:#fff}
+#router-ui .ru-navitem.active .sf-sym{color:#fff}
 #router-ui .ru-sidefoot{margin-top:auto;padding:12px 10px 0;font-size:11.5px;color:var(--ru-text3);border-top:1px solid var(--ru-line);display:flex;align-items:center;justify-content:space-between;gap:6px}
 #router-ui .ru-sidefoot .ru-iconbtn{width:24px;height:24px;border-radius:7px;color:var(--ru-text3)}
 #router-ui .ru-sidefoot .ru-iconbtn:hover{background:var(--ru-fill);color:var(--ru-red)}
@@ -133,6 +136,8 @@ body { background: var(--ru-bg, #f5f5f7); }
 #router-ui .ru-iconbtn{width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--ru-text2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
 #router-ui .ru-iconbtn:hover{background:var(--ru-fill);color:var(--ru-red)}
 #router-ui .ru-iconbtn .lucide{width:14px;height:14px}
+/* 退出登录按钮里的 SF Symbol：18×16.5 画布，字形实际约 14px，与原来的 14px lucide 等大 */
+#router-ui .ru-iconbtn .sf-sym{width:18px;height:16.5px;flex:none}
 #router-ui .ru-switch{position:relative;display:inline-block;flex:none}
 #router-ui .ru-switch input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
 #router-ui .ru-switch span{display:block;width:44px;height:26px;border-radius:13px;background:var(--ru-fill2);transition:background .2s;position:relative}
@@ -254,7 +259,7 @@ body { background: var(--ru-bg, #f5f5f7); }
 #router-ui .ru-mhead .ru-nav::-webkit-scrollbar{display:none}
 #router-ui .ru-mhead .ru-navitem{width:auto;flex:none;padding:7px 13px;border-radius:999px;background:var(--ru-fill);font-size:12.5px}
 #router-ui .ru-mhead .ru-navitem.active{background:var(--ru-blue);color:#fff}
-#router-ui .ru-mhead .ru-navitem .lucide{display:none}
+#router-ui .ru-mhead .ru-navitem .lucide,#router-ui .ru-mhead .ru-navitem .sf-sym{display:none}
 #router-ui .ru-narrow .ru-main{padding:10px 16px 30px}
 #router-ui .ru-narrow .ru-topbar{margin-bottom:14px}
 #router-ui .ru-narrow .ru-topbar h1{font-size:20px}

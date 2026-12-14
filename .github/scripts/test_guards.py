@@ -1506,6 +1506,43 @@ for _k51, _why51 in (('class="ru-brandtext"><b>DebRT</b>', "侧栏品牌位缺 D
         _p51_bad.append(_why51)
 assert _p51_bad == [], "P3-51 回归：%s" % "；".join(_p51_bad)
 
+# P3-52：侧边栏图标 = Apple SF Symbols（v0.1.164）
+# index.html 的侧栏只写 <i data-sf="符号名">，图形在 icons.js 的 SR_SF_ICONS 里按名字查。
+# 名字写错、定义被删、path 坐标超出 24×22 画布，页面都不报错——只是图标消失或被裁掉。
+# 所以这里解析产物做交叉校验：8 个位置（7 导航 + 退出登录）都要有 data-sf，每个名字都能
+# 在 SR_SF_ICONS 里找到非空且合法的 path，坐标不超出渲染器写死的 24×22 视口，CSS 也给了
+# 对应尺寸（漏掉 CSS 时 SVG 会按默认尺寸撑开侧栏）。
+_sf_js = open(os.path.join(ROOT, "panel", "static", "icons.js"), encoding="utf-8").read()
+_p52_bad = []
+_sf_used = re.findall(r'<i data-sf="([^"]+)"></i>', _idx)
+if len(_sf_used) != 8:
+    _p52_bad.append("侧栏 data-sf 有 %d 个（应为 7 个导航项 + 1 个退出登录）" % len(_sf_used))
+_sf_defs = {}
+_m52 = re.search(r"var SR_SF_ICONS = \{(.*?)\n\};", _sf_js, re.S)
+if not _m52:
+    _p52_bad.append("icons.js 缺 SR_SF_ICONS")
+else:
+    for _k52, _d52 in re.findall(r'"([^"]+)":\s*\'<path d="([^"]+)"\s*/>\'', _m52.group(1)):
+        _sf_defs[_k52] = _d52
+    for _k52, _d52 in _sf_defs.items():
+        _bad52 = re.findall(r"[^MLCQZ0-9. \-]", _d52)
+        _nums52 = [float(x) for x in re.findall(r"-?(?:\d+\.?\d*|\.\d+)", _d52)]
+        _xs52, _ys52 = _nums52[0::2], _nums52[1::2]
+        if _bad52:
+            _p52_bad.append("%s 的 path 含非法字符 %s" % (_k52, sorted(set(_bad52))))
+        elif not _xs52 or min(_xs52) < 0 or max(_xs52) > 24 or min(_ys52) < 0 or max(_ys52) > 22:
+            _p52_bad.append("%s 的坐标超出 24×22 画布（会被裁切）" % _k52)
+for _n52 in _sf_used:
+    if _n52 not in _sf_defs:
+        _p52_bad.append('侧栏用了 data-sf="%s"，SR_SF_ICONS 里没有定义' % _n52)
+if "[data-sf]" not in _sf_js or "setAttribute('viewBox','0 0 24 22')" not in _sf_js:
+    _p52_bad.append("icons.js 没有按 24×22 视口渲染 [data-sf]")
+if not re.search(r"\.ru-navitem \.sf-sym\{[^}]*width:24px;height:22px", _css):
+    _p52_bad.append("app.css 缺 .ru-navitem .sf-sym 的 24×22 尺寸（SVG 会按默认大小撑开侧栏）")
+if not re.search(r"\.ru-navitem\.active \.sf-sym\{[^}]*color:#fff", _css):
+    _p52_bad.append("app.css 缺选中态图标颜色（蓝底上看不见图标）")
+assert _p52_bad == [], "P3-52 回归：%s" % "；".join(_p52_bad)
+
 print("审计守卫: 撤销表/546/PD新键/nat6矩阵/跨段组合/静态v6落盘/PPPoE-IPv6/热插拔守卫/B-2保留/C-6载波/"
       "P2-01清扫/P3-01锁标记/P3-02升级同步/P3-06三处v6/P3-03~05校验/P3-10控制字符/P3-07卸载/P3-08tmp/"
       "P3-12结构兜底/P3-13stage清理/P3-14servers预建/P3-16图标兜底/P3-17DNS回退/P3-18前缀钩子/"
@@ -1514,4 +1551,4 @@ print("审计守卫: 撤销表/546/PD新键/nat6矩阵/跨段组合/静态v6落�
       "P3-32安装glob/P3-34单元硬化/P3-35结构化日志/P3-36sudoers生成/P3-37PWA独立窗口/"
       "P3-38iOS不放大+启动兜底/P3-39静态IP设备进列表/P3-40窄屏版本号/"
       "P3-41本机DNS走sing-box/P3-42出口质量探测装配/P3-43调试模式约束/P3-44面板不读root-only配置/"
-      "P3-45~48/P3-49前缀后重建radv/P3-50radv看门狗+raw探针/P3-51品牌位图标+文字 全部通过")
+      "P3-45~48/P3-49前缀后重建radv/P3-50radv看门狗+raw探针/P3-51品牌位图标+文字/P3-52侧栏SF Symbols 全部通过")
