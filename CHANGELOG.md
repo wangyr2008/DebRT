@@ -7,6 +7,27 @@
 
 ## [Unreleased]
 
+## [0.1.165] - 2026-12-15
+
+> 0.1.164 的侧边栏 SF Symbols 图标**上下颠倒了**（用户一眼看出）：`gauge`、`macbook.and.iphone`、
+> `lock.shield`、`shippingbox`、`wrench.and.screwdriver`、`externaldrive.badge.timemachine`
+> 六个全倒，只有上下对称的 `globe` 和 `rectangle.portrait.and.arrow.right` 看不出问题。
+>
+> 根因：导出时把 `CUINamedVectorGlyph.CGPath` 当成 CoreGraphics 的 y 向上坐标系，做了
+> `y' = H - y` 翻转；它实际是 **y 向下**（与 SVG 同向）。而 0.1.164 的验收只拿
+> `rectangle.portrait.and.arrow.right` 与 NSImage 原生渲染做了对照——它上下近乎对称，
+> 翻转后一模一样，没起到校验作用。
+>
+> 订正：8 个符号全部按 `y' = y - bbox.minY + 居中偏移` 重新导出，并用 NSImage 原生渲染
+> 对 8 个符号逐个做形状比对（归一化到 bbox 后 IoU：订正后 0.85–0.91，翻转版 0.14–0.67）。
+
+### Fixed
+
+- **侧边栏 SF Symbols 图标恢复正向**：`panel/static/icons.js` 的 `SR_SF_ICONS` 全部路径去掉
+  多余的 y 翻转；注释写明 CGPath 是 y 向下、不要再翻转，以及验收必须用上下不对称的符号
+  （如 `macbook.and.iphone`、`wrench.and.screwdriver`）与 NSImage 对照。
+- `icons.js?v=15 → 16`（CSS 无改动）。
+
 ## [0.1.164] - 2026-12-14
 
 > 侧边栏的 8 个图标（7 个导航项 + 退出登录）从 lucide 描边图标换成 Apple 官方
