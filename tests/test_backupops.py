@@ -350,6 +350,48 @@ class Factory(unittest.TestCase):
         d = os.path.join(self.s.td, "var/lib/dert/lastgood")
         self.assertTrue([f for f in os.listdir(d) if f.startswith("pre-factory-")])
 
+    def test_default_config_has_security_defaults(self):
+        cfg = self.s.b.default_config([])
+        self.assertFalse(cfg["firewall"]["allow_lan_proxy"])
+        self.assertTrue(cfg["firewall"]["dns_hijack"])
+        self.assertTrue(cfg["upgrade"]["require_signature"])
+
+    def test_pre_factory_backup_failure_aborts_reset(self):
+        """出厂前备份失败必须取消重置，不能把旧配置丢掉。"""
+        self.s.write_cfg(support.dhcp_config())
+        with open(self.s.cfg, encoding="utf-8") as f:
+            before = f.read()
+
+        class R:
+            returncode = 1
+            stderr = b"tar: write error: disk full"
+
+        real_run = self.s.b.subprocess.run
+        self.addCleanup(setattr, self.s.b.subprocess, "run", real_run)
+        self.s.b.subprocess.run = lambda *a, **k: R()
+        rc, out = run(self.s.b.factory_reset)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "BACKUP_FAIL")
+        with open(self.s.cfg, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(self.s.applied, [], "备份失败时不应继续收敛")
+
+    def test_pre_factory_backups_capped_at_three(self):
+        self.s.write_cfg(support.dhcp_config())
+        lg = os.path.join(self.s.td, "var/lib/dert/lastgood")
+        os.makedirs(lg, exist_ok=True)
+        for i in range(4):
+            p = os.path.join(lg, "pre-factory-%d.tar.gz" % (1000 + i))
+            with open(p, "wb") as f:
+                f.write(b"old")
+            os.utime(p, (1000 + i, 1000 + i))
+        rc, out = run(self.s.b.factory_reset)
+        self.assertEqual(rc, 0, out)
+        kept = [f for f in os.listdir(lg) if f.startswith("pre-factory-")]
+        self.assertEqual(len(kept), 3, kept)
+        self.assertFalse(os.path.exists(os.path.join(lg, "pre-factory-1000.tar.gz")),
+                         "最旧的一份应被淘汰")
+
     def test_default_ports_from_sysfs(self):
         fake = os.path.join(self.s.td, "sysfs")
         os.makedirs(fake)

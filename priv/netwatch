@@ -34,22 +34,24 @@
 #   （这正是 v0.1.65 之前那个 bug 的形态）。幂等对账没有这个问题。
 set -u
 
+FS="${DERT_FSROOT:-}"
+CFG="${FS}/etc/dert/config.json"
 PREFIX_HOOK=/etc/networkd-dispatcher/routable.d/90-dert-lan-prefix
 SYNC=/usr/local/lib/dert/dns-split-sync
 WATCHDOG=/usr/local/lib/dert/pppoe-watchdog
-MISS_FLAG=/run/dert/pppoe-watchdog-miss
+MISS_FLAG="${FS}/run/dert/pppoe-watchdog-miss"
 ADDR_SYNC=/usr/local/lib/dert/wan-addr-sync
 
 log_event() { local e="$1"; shift; logger -t dert-netwatch "event=$e $*" 2>/dev/null || true; }
 
 # 是否 PPPoE 上网（只有 PPPoE 才有 ppp0 可看）
 is_pppoe() {
-    [ -f /etc/dert/config.json ] || return 1
+    [ -f "$CFG" ] || return 1
     python3 -c 'import json, sys
 try:
     sys.exit(0 if json.load(open(sys.argv[1])).get("wan", {}).get("mode") == "pppoe" else 1)
 except Exception:
-    sys.exit(1)' /etc/dert/config.json 2>/dev/null
+    sys.exit(1)' "$CFG" 2>/dev/null
 }
 
 # nft 分流表是否需要重建。
@@ -63,9 +65,9 @@ except Exception:
 dns_table_stale() {
     ss -Hltn 'sport = :5353' 2>/dev/null | grep -q . || return 1
     local t
-    t=$(nft list table inet dert_dns 2>/dev/null) || return 0   # 表不在 → 重建
-    echo "$t" | grep -q 'dnat ip' && return 0                   # 旧写法 → 重建
-    echo "$t" | grep -q 'set wl' || return 0                    # 升级前的表（无命名集合）→ 重建
+    t=$(nft list table inet dert_dns 2>/dev/null) || { echo table_missing; return 0; }   # 表不在 → 重建
+    echo "$t" | grep -q 'dnat ip' && { echo old_dnat; return 0; }                        # 旧写法 → 重建
+    echo "$t" | grep -q 'set wl' || { echo no_set_wl; return 0; }                        # 升级前的表 → 重建
     return 1
 }
 
@@ -80,8 +82,9 @@ reconcile() {
 
     # ② 分流表存在、但目标还是旧地址 → 重建。
     #    sing-box 的 ExecStartPost 建表时地址可能还没就绪，靠这里补。
-    if dns_table_stale; then
-        log_event dns_table_rebuild reason=addr_mismatch
+    local _why
+    if _why=$(dns_table_stale); then
+        log_event dns_table_rebuild reason="$_why"
         "$SYNC" >/dev/null 2>&1 || true
     fi
 
@@ -118,10 +121,23 @@ reconcile
 
 # 续行（valid_lft / link/ether 等）以空格开头，跳过不做对账——
 # 真实事件行要么以序号开头，要么以 "Deleted" 开头
+#
+# 事件合并（尾沿）：一次状态迁移（重拨/换前缀）会连续吐出多行，逐行全量对账
+# 既浪费又可能读到中间态。收到一条真实事件后，先吃掉安静窗口（0.3s）内到达的
+# 后续行，窗口结束后统一对账一次。最后一条事件一定落在窗口内，不会被丢掉——
+# 不能按固定时间窗丢弃尾部，那正是 v0.1.65 之前漏掉「地址可用」事件的形态。
+drain_events() {
+    while IFS= read -r -t "$DRAIN_T" _; do :; done
+}
+# bash 3.2（macOS 自带）的 read -t 只接受整数秒；路由器上的 bash 5 支持小数。
+# 窗口只影响对账延迟，不影响正确性：旧 bash 退回 1s。
+DRAIN_T=0.3
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || DRAIN_T=1
 ip monitor address link 2>/dev/null | while read -r line; do
     case "$line" in
         " "*|"") continue ;;
     esac
+    drain_events
     reconcile
 done
 

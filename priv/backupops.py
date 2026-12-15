@@ -414,8 +414,9 @@ def default_config(ports, upgrade_source=""):
                  "lease": 120, "dns1": "", "dns2": "", "gw": ""},
         "static": [],
         "qos": {"enabled": False, "down": 0, "up": 0},
-        "firewall": {"wan_input_drop": True, "portfw": []},
-        "upgrade": {"source": upgrade_source},
+        "firewall": {"wan_input_drop": True, "portfw": [],
+                     "allow_lan_proxy": False, "dns_hijack": True},
+        "upgrade": {"source": upgrade_source, "require_signature": True},
     }
 
 
@@ -435,13 +436,35 @@ def factory_reset():
     privlib.require_root()
     tag = "f%d" % int(time.time())
     _snapshot(tag)
-    prebak = f"{VAR}/lastgood/pre-factory-{int(time.time())}.tar.gz"
-    os.makedirs(os.path.dirname(prebak), exist_ok=True)
-    subprocess.run(["tar", "-C", ROOT, "-czf", prebak,
-                    "--exclude=etc/dert/secrets.json", "etc/dert"],
-                   capture_output=True)
+    lg = f"{VAR}/lastgood"
+    prebak = f"{lg}/pre-factory-{int(time.time())}.tar.gz"
+    os.makedirs(lg, exist_ok=True)
+    r = subprocess.run(["tar", "-C", ROOT, "-czf", prebak,
+                        "--exclude=etc/dert/secrets.json", "etc/dert"],
+                       capture_output=True)
+    if r.returncode != 0:
+        # 出厂前备份是唯一的后悔药：打包失败就取消重置，别让用户丢掉旧配置
+        try:
+            os.unlink(prebak)
+        except OSError:
+            pass
+        die("BACKUP_FAIL", "恢复出厂前的配置备份失败，已取消操作",
+            "请检查磁盘空间（df -h）后重试" +
+            ("；tar: " + r.stderr.decode("utf-8", "replace")[:120]
+             if r.stderr else ""))
     try:
         os.chmod(prebak, 0o600)
+    except OSError:
+        pass
+    # 反复恢复出厂会无限堆积 pre-factory-*.tar.gz（每份含整份 /etc/dert）；
+    # 只保留最近 3 份，按 mtime 淘汰最旧的
+    try:
+        olds = sorted(
+            (f for f in os.listdir(lg)
+             if f.startswith("pre-factory-") and f.endswith(".tar.gz")),
+            key=lambda f: os.stat(os.path.join(lg, f)).st_mtime)
+        for f in olds[:-3]:
+            os.unlink(os.path.join(lg, f))
     except OSError:
         pass
 

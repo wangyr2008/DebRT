@@ -170,8 +170,10 @@ function loginFail(msg, hint) {
 /* ===================== 页面导航 ===================== */
 var titles = { overview: "系统概览", network: "网络设置", devices: "设备列表", security: "安全中心", containers: "容器管理", tools: "其他工具", backup: "备份与升级" };
 var loaders = {};
+var currentPage = "overview";
 function show(id) {
   if (!titles[id]) return;
+  currentPage = id;
   try { localStorage.setItem("sr_page", id); } catch (e) {}   // 刷新后回到当前页
   var pages = root.querySelectorAll(".ru-page");
   for (var i = 0; i < pages.length; i++) pages[i].classList.toggle("active", pages[i].id === "pg-" + id);
@@ -393,9 +395,13 @@ loaders.network = refreshConfig;
 loaders.security = refreshConfig;
 loaders.backup = refreshConfig;
 /* 窄屏类三重保险（实测部分内嵌浏览器/异常环境 resize 与 matchMedia change 均不触发）：
-   8s 轮询顺带校正一次 applyNarrow，代价可忽略 */
+   8s 轮询顺带校正一次 applyNarrow，代价可忽略。
+   /api/status 只在概览页轮询：其它页签有自己的 loader，无条件刷新等于每次轮询
+   都白跑一遍后端 ~9 个子进程（切回概览时 loaders.overview 会立刻拉一次）。 */
 setInterval(function () {
-  if (LOGGED && document.visibilityState !== "hidden") { applyNarrow(); refreshStatus(); }
+  if (!LOGGED || document.visibilityState === "hidden") return;
+  applyNarrow();
+  if (currentPage === "overview") refreshStatus();
 }, 8000);
 
 /* ===================== 2 网络设置 ===================== */

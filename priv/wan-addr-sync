@@ -12,7 +12,7 @@ nft list table inet dert_base >/dev/null 2>&1 || exit 0
 # 变化时输出**一条事务**（flush + add 一起提交）——分成两条命令时中间那一瞬
 # wan_v4 是空的，新建的回流连接拿不到 DNAT（审计 N5）。
 OUT="$(python3 - <<'PYEOF'
-import json, subprocess
+import json, os, subprocess
 
 
 def run(cmd):
@@ -23,7 +23,7 @@ def run(cmd):
 
 
 try:
-    cfg = json.load(open("/etc/dert/config.json"))
+    cfg = json.load(open(os.environ["DERT_ETC"] + "/config.json"))
 except Exception:
     raise SystemExit
 

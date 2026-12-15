@@ -2,8 +2,9 @@
 # 等 WAN 口拿到 IPv4（载波感知，最多 45s）→ 写上游 → HUP dnsmasq。
 # 载波不存在（离线开机）立即退出；运行期变化由 dispatcher 钩子负责。
 set -u
-CFG="/etc/dert/config.json"
-HOOK="/etc/networkd-dispatcher/routable.d/70-dert-dns"
+FS="${DERT_FSROOT:-}"
+CFG="${FS}/etc/dert/config.json"
+HOOK="${FS}/etc/networkd-dispatcher/routable.d/70-dert-dns"
 [ -x "$HOOK" ] || exit 0
 
 read -r MODE WANIFS <<<"$(python3 - "$CFG" <<'PY'
@@ -30,7 +31,7 @@ while [ "$i" -lt 45 ]; do
   # 无载波（网线没插）就不等了
   any_carrier=0
   for IF in $WANIFS; do
-    [ "$(cat /sys/class/net/$IF/carrier 2>/dev/null)" = "1" ] && any_carrier=1
+    [ "$(cat "${FS}/sys/class/net/$IF/carrier" 2>/dev/null)" = "1" ] && any_carrier=1
   done
   [ "$any_carrier" = "0" ] && { echo "wait-dns-upstream: WAN 无载波，跳过等待"; exit 0; }
   sleep 1; i=$((i+1))

@@ -24,6 +24,13 @@ RUNDIR=/run/dert
 REC="$RUNDIR/lan-prefix"
 mkdir -p "$RUNDIR" 2>/dev/null || true
 
+# 原子写基线：直接 > 会让并发读取方（dns-split-sync / 下一次钩子）看到截断的
+# 中间态；临时名带 $$，mv 失败时清掉半成品。
+write_rec() {
+    printf '%s\n' "$1" > "${REC}.$$.tmp" && mv -f "${REC}.$$.tmp" "$REC" \
+        || rm -f "${REC}.$$.tmp"
+}
+
 # 触发面：WAN 事件（ppp0 / DHCP-静态模式的 WAN 口）与 br-lan 事件。
 # 前者是 PPPoE 重拨的主路径；后者兜住"会话没断但 PD 换前缀"的情形。
 # 判据与 75-dert-pppoe-hotplug 同构
@@ -130,7 +137,7 @@ OLD=""
 [ -n "$NEW" ] || exit 0
 
 if [ -z "$OLD" ]; then
-    printf '%s\n' "$NEW" > "$REC"
+    write_rec "$NEW"
     # 基线缺失（/run 是 tmpfs，重启后本应由 dns-split-sync 在 ExecStartPost 里重建；
     # 钩子抢先于它运行时就会走到这里）。
     #
@@ -154,7 +161,7 @@ if [ -z "$OLD" ]; then
 fi
 [ "$OLD" = "$NEW" ] && exit 0
 
-printf '%s\n' "$NEW" > "$REC"
+write_rec "$NEW"
 logger -t dert-lan "event=prefix_change old=$OLD new=$NEW"
 
 # ①' 把旧前缀登记为「已撤销」：networkd 会通过 drop-in 持续把它们以

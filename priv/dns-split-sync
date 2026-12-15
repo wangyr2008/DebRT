@@ -128,9 +128,13 @@ print(" ".join(sorted(out)))
 ' 2>/dev/null)
 if [ -n "$PREFIX6" ]; then
     mkdir -p "${FSROOT}/run/dert" 2>/dev/null
-    # 原子写：钩子可能并发读，不能让它读到半个前缀
-    if printf '%s\n' "$PREFIX6" > "${FSROOT}/run/dert/lan-prefix.tmp" 2>/dev/null; then
-        mv -f "${FSROOT}/run/dert/lan-prefix.tmp" "${FSROOT}/run/dert/lan-prefix" 2>/dev/null
+    # 原子写：钩子可能并发读，不能让它读到半个前缀；tmp 名带 $$ 防并发实例
+    # （netwatch / 前缀钩子 / ExecStartPost 可能同时触发）互相写坏
+    if printf '%s\n' "$PREFIX6" > "${FSROOT}/run/dert/lan-prefix.$$.tmp" 2>/dev/null; then
+        mv -f "${FSROOT}/run/dert/lan-prefix.$$.tmp" "${FSROOT}/run/dert/lan-prefix" 2>/dev/null \
+          || rm -f "${FSROOT}/run/dert/lan-prefix.$$.tmp" 2>/dev/null
+    else
+        rm -f "${FSROOT}/run/dert/lan-prefix.$$.tmp" 2>/dev/null
     fi
 fi
 

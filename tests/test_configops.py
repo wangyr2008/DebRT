@@ -217,6 +217,31 @@ class Rollback(Base):
         lg = os.path.join(self.s.td, "var/lib/dert/lastgood")
         self.assertTrue([f for f in os.listdir(lg) if f.startswith("config.json.pre-s")])
 
+    def test_rollback_failure_is_reported(self):
+        """restore() 失败时绝不能谎称「已自动回滚」。"""
+        self.co.restore = lambda tag: False
+        self.s.rc("systemctl", 1)
+        rc, out = self.set_section("dhcp", {
+            "enabled": True, "pool_start": 50, "pool_end": 60,
+            "lease": 120, "dns1": "", "dns2": "", "gw": ""})
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "APPLY_ROLLBACK_FAILED")
+
+    def test_rollback_replays_only_failed_actions(self):
+        """回滚重放只重跑失败的动作，不把没失败的服务再重启一遍。"""
+        self.s.a.wait_dnsmasq = lambda s: True   # 跳过 10 秒等待，直接走失败分支
+        self.s.unit_rc("dnsmasq.service", 1)     # 只有 dnsmasq 重启失败
+        self.s.clear_calls()
+        rc, out = self.set_section("lan", {"ip": "192.168.20.1", "mask": "255.255.255.0"})
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "APPLY_ROLLED_BACK")
+        self.assertEqual(self.cfg()["lan"]["ip"], "192.168.10.1", "配置必须回滚")
+        calls = self.s.calls()
+        self.assertEqual(sum("restart dnsmasq.service" in c for c in calls), 2,
+                         "正常路径 1 次 + 回滚重放 1 次")
+        self.assertEqual(sum("restart systemd-networkd" in c for c in calls), 1,
+                         "未失败的 networkd 不应在回滚时被重复重启")
+
 
 if __name__ == "__main__":
     unittest.main()

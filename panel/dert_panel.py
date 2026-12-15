@@ -78,17 +78,20 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise api.ApiError(400, "BODY_READ", "请求体读取失败", "连接中断或读取超时，请重试")
 
-    def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", extra=None,
-              cache="no-store"):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+    def _common_headers(self, cache="no-store"):
         # 只有一个 Cache-Control（以前静态文件再塞一个到 extra 里 → 响应头出现两条，
         # 浏览器按最保守的 no-store 处理，_file 里的 max-age 形同虚设）
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
+
+    def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", extra=None,
+              cache="no-store"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self._common_headers(cache)
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -107,6 +110,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(302)
         self.send_header("Location", location)
         self.send_header("Content-Length", "0")
+        # 302 也是响应：安全头与 _send 走同一份，避免 / → /login 等跳转缺
+        # 防点击劫持 / 防缓存头
+        self._common_headers("no-store")
         self.end_headers()
 
     # ---------- HTTP ----------

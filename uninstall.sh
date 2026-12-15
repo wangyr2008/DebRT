@@ -20,7 +20,7 @@ esac
 [ "$(id -u)" = "0" ] || { echo "请用 root 运行"; exit 1; }
 
 echo "[卸载] 停止服务..."
-systemctl disable --now dert-converge.timer dert-panel.service dert-apply.service dert-pppoe.service dert-dns-sync.service dert-pppoe-watchdog.timer dert-netwatch.service 2>/dev/null || true
+systemctl disable --now dert-converge.timer dert-panel.service dert-apply.service dert-pppoe.service dert-dns-sync.service dert-pppoe-watchdog.timer dert-netwatch.service dert-radv-guard.timer dert-radv-guard.service dert-wanq.timer dert-wanq.service 2>/dev/null || true
 systemctl stop dnsmasq.service 2>/dev/null || true
 nft delete table inet dert_base 2>/dev/null || true
 # B-3：WAN 口上的 cake/ingress 残留——不清理则运行中的机器继续被限速直到重启
@@ -43,6 +43,9 @@ rm -f /etc/sudoers.d/dert /etc/sysctl.d/70-dert.conf /etc/modules-load.d/dert.co
       /etc/systemd/system/dert-pppoe-watchdog.service /etc/systemd/system/dert-pppoe-watchdog.timer \
       /etc/systemd/system/dert-dns-sync.service /etc/systemd/system/dert-singbox-cleanup.service \
       /etc/systemd/system/dert-netwatch.service \
+      /etc/systemd/system/dert-radv-guard.service /etc/systemd/system/dert-radv-guard.timer \
+      /etc/systemd/system/dert-wanq.service /etc/systemd/system/dert-wanq.timer \
+      /etc/systemd/journald.conf.d/dert.conf \
       /etc/systemd/system/dnsmasq.service.d/10-dert-restart.conf \
       /etc/systemd/system/sing-box.service.d/10-dert-wait-wan.conf \
       /etc/systemd/system/sing-box.service.d/20-dert-dns-split.conf \
@@ -76,7 +79,7 @@ nft delete table inet dert_dns 2>/dev/null || true
 # sb.sh 与其 cron 由 DebRT 下发，一并移除；sing-box 服务本体与 /etc/sing-box 保留运行
 if [ -f /usr/local/bin/sb ]; then rm -f /usr/local/bin/sb; echo "[卸载] 已移除 /usr/local/bin/sb"; fi
 if [ -f /etc/cron.d/sing-box ]; then rm -f /etc/cron.d/sing-box; echo "[卸载] 已移除 sing-box 每日更新 cron"; fi
-if systemctl list-unit-files sing-box.service >/dev/null 2>&1; then
+if systemctl list-unit-files sing-box.service 2>/dev/null | grep -q '^sing-box\.service'; then
     echo "[卸载] sing-box 服务本体保留运行；如需一并卸载请执行：systemctl disable --now sing-box && rm -rf /etc/sing-box"
 fi
 

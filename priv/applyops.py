@@ -442,27 +442,43 @@ def ensure_own_units():
 
 
 def maintain_singbox_dropin():
-    """sing-box 存在但缺 drop-in 时补挂（覆盖"先装 DebRT 后装 sing-box"）。"""
+    """sing-box 存在时补挂/更新 drop-in（覆盖"先装 DebRT 后装 sing-box"与旧内容）。"""
     # 官方 deb 把单元装在 /usr/lib/systemd/system，/etc 下永远没有——
-    # 必须用机制级判断，文件路径检测会让兜底机制在默认安装路径上失效（A-2）
+    # 必须用机制级判断，文件路径检测会让兜底机制在默认安装路径上失效（A-2）。
+    # 且 `list-unit-files <不存在>` 也返回 0（只打印 "0 unit files listed."），
+    # 必须再看输出里有没有 sing-box.service，否则没装 sing-box 也会建 drop-in 目录。
     r = _sh(["systemctl", "list-unit-files", "sing-box.service"], timeout=30)
-    if r is None or r.returncode != 0:
+    if r is None or r.returncode != 0 or "sing-box.service" not in (r.stdout or ""):
         return
     d = _fs("/etc/systemd/system/sing-box.service.d")
     os.makedirs(d, exist_ok=True)
     changed = False
-    pairs = ((d + "/10-dert-wait-wan.conf", D10, "wait-wan", "WAN 就绪"),
-             (d + "/20-dert-dns-split.conf", D20, "dns-split", "DNS 分流"),
-             (d + "/30-dert-nft-mark-sync.conf", D30, "nft-mark-sync", "mark 对账"))
-    for path, body, name, what in pairs:
-        if os.path.isfile(path):
-            continue
+    pairs = (("10-dert-wait-wan.conf", D10, "wait-wan", "WAN 就绪"),
+             ("20-dert-dns-split.conf", D20, "dns-split", "DNS 分流"),
+             ("30-dert-nft-mark-sync.conf", D30, "nft-mark-sync", "mark 对账"))
+    for fname, body, name, what in pairs:
+        path = os.path.join(d, fname)
         src = os.path.join(LIB, name + ("-sync" if name == "dns-split" else ""))
         if not os.path.isfile(src):
             continue
+        # 内容以安装目录里的 drop-in 文件为准（升级/安装会落一份完整版），
+        # 读不到才退回内嵌文案；只补缺不更新会让旧版本的 drop-in 永远留着。
+        want = body
+        try:
+            with open(os.path.join(LIB, "systemd", "sing-box.service.d", fname),
+                      encoding="utf-8") as f:
+                want = f.read()
+        except OSError:
+            pass
+        try:
+            with open(path, encoding="utf-8") as f:
+                if f.read() == want:
+                    continue
+        except OSError:
+            pass
         try:
             with open(path, "w", encoding="utf-8") as f:
-                f.write(body)
+                f.write(want)
         except OSError:
             continue
         # 走 journald，不往 stdout 打——apply-all 的 stdout 是面板解析的 JSON，

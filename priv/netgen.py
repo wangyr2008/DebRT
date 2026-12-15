@@ -229,7 +229,12 @@ def detect_singbox_marks():
         source = "version" if ver else "default"
     if source == "iprule":
         # 观测到真值就顺手记下来——下次开机 sing-box 还没起来时靠它。
-        save_observed_marks(got, "iprule", _singbox_version_tuple())
+        # 不在这里每次再跑一次 `sing-box version`：ip rule 已是硬真值，版本号
+        # 只是观测元数据；上次记录的值与本次一致时跳过探测与写盘（启动/重启
+        # 时 netgen 会跑多次，每次都 fork 一次 sing-box 纯属浪费）。
+        prev, meta = load_observed_marks()
+        if prev != got or not meta:
+            save_observed_marks(got, "iprule", _singbox_version_tuple())
     _MARKS_CACHE = got
     return got
 

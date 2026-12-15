@@ -14,7 +14,8 @@ V = _FS + "/var/lib/dert"
 R = _FS + "/run/dert"
 import ipaddress, json, os, re, subprocess, time
 
-cfg = json.load(open(E + "/config.json"))
+with open(E + "/config.json") as _f:
+    cfg = json.load(_f)
 ULA_PREFIX_STATIC = "fda1:9e3a:8b7f"
 wans = [p["name"] for p in cfg.get("ports", []) if p.get("wan")]
 wans_set = set(wans) | ({"ppp0"} if cfg.get("wan", {}).get("mode") == "pppoe" else set())
@@ -55,7 +56,8 @@ if wan_dev:
         _wport = next((p.get("name") for p in cfg.get("ports", []) if p.get("wan")), "")
         _car = ""
         try:
-            _car = open(f"/sys/class/net/{_wport}/carrier").read().strip()
+            with open(f"/sys/class/net/{_wport}/carrier") as _f:
+                _car = _f.read().strip()
         except Exception:
             _car = ""   # 口子不存在（刚解绑）或未 up：视为未连接
         if _car != "1":
@@ -145,12 +147,14 @@ if v6["enabled"]:
     # 从 networkd links 文件取 RA/DHCPv6 学到的 IPv6 DNS
     try:
         _wdev = wan_dev or "br-lan"
-        _idx = open(f"/sys/class/net/{_wdev}/ifindex").read().strip()
-        for _line in open(f"/run/systemd/netif/links/{_idx}"):
-            if _line.startswith("DNS="):
-                for _d in _line.strip()[4:].split(" "):
-                    if _d and ":" in _d and _d not in v6["dns"]:
-                        v6["dns"].append(_d)
+        with open(f"/sys/class/net/{_wdev}/ifindex") as _f:
+            _idx = _f.read().strip()
+        with open(f"/run/systemd/netif/links/{_idx}") as _f:
+            for _line in _f:
+                if _line.startswith("DNS="):
+                    for _d in _line.strip()[4:].split(" "):
+                        if _d and ":" in _d and _d not in v6["dns"]:
+                            v6["dns"].append(_d)
     except Exception:
         pass
 
@@ -206,12 +210,14 @@ for p in cfg.get("ports", []):
     base = f"/sys/class/net/{n}"
     oper = ""
     try:
-        oper = open(base + "/operstate").read().strip()
+        with open(base + "/operstate") as _f:
+            oper = _f.read().strip()
     except Exception:
         pass
     speed = ""
     try:
-        speed = open(base + "/speed").read().strip()
+        with open(base + "/speed") as _f:
+            speed = _f.read().strip()
         speed = f"{speed} Mbps" if speed and speed != "-1" else ""
     except Exception:
         speed = ""
@@ -224,8 +230,10 @@ def rc(args, timeout=5):
         return subprocess.run(args, capture_output=True, timeout=timeout).returncode
     except Exception:
         return 1
-dnsmasq_ok = rc(["systemctl", "is-active", "--quiet", "dnsmasq.service"]) == 0
-networkd_ok = rc(["systemctl", "is-active", "--quiet", "systemd-networkd.service"]) == 0
+# 两个服务合并成一次调用：`is-active --quiet` 传多个单元时全部 active 才返回 0，
+# 与分别检查再取 AND 等价（system_ok 本来就要求两者都 active），少 fork 一次。
+services_ok = rc(["systemctl", "is-active", "--quiet",
+                  "dnsmasq.service", "systemd-networkd.service"]) == 0
 nft_ok = rc(["nft", "list", "table", "inet", "dert_base"]) == 0
 # 概览"已连接设备"：只算 br-lan 上当前在线的邻居。
 # 旧逻辑直接数 dnsmasq.leases 行数，把"已下线但租约未过期"的设备也计入，
@@ -264,7 +272,8 @@ try:
     cached = None
     try:
         if now - _os.stat(cache).st_mtime < 60:
-            cached = open(cache).read().strip()
+            with open(cache) as _f:
+                cached = _f.read().strip()
             disk_temp = int(cached) if cached.lstrip("-").isdigit() else None
     except (OSError, ValueError):
         pass
@@ -283,7 +292,8 @@ try:
             _note = ""
         if _note:
             try:
-                _unchanged = open(R + "/disk-unavailable").read() == _note
+                with open(R + "/disk-unavailable") as _f:
+                    _unchanged = _f.read() == _note
             except OSError:
                 _unchanged = False
             if not _unchanged:
@@ -316,7 +326,8 @@ except Exception:
 ver = "0.0.0"
 for vp in ("/usr/local/lib/dert/share/VERSION", "/usr/local/lib/dert/VERSION"):
     try:
-        ver = open(vp).read().strip()
+        with open(vp) as _f:
+            ver = _f.read().strip()
         break
     except OSError:
         continue
@@ -355,15 +366,23 @@ def _singbox_api_risk():
 
 _api_risk = _singbox_api_risk()
 
+_disk_note = ""
+if os.path.exists(R + "/disk-unavailable"):
+    try:
+        with open(R + "/disk-unavailable") as _f:
+            _disk_note = _f.read().strip()
+    except OSError:
+        _disk_note = ""
+
 print(json.dumps({
     "ok": True,
     "converge_failed": os.path.exists(R + "/converge-failed"),
     "wan": wan, "ipv6": v6, "ports": ports,
     "lan": cfg.get("lan", {}),
     "version": ver,
-    "system_ok": bool(dnsmasq_ok and networkd_ok and nft_ok),
+    "system_ok": bool(services_ok and nft_ok),
     "disk_temp": disk_temp,
-    "disk_temp_note": (open(R + "/disk-unavailable").read().strip() if os.path.exists(R + "/disk-unavailable") else ""),
+    "disk_temp_note": _disk_note,
     "leases_count": leases,
     "singbox_api": _api_risk,
 }, ensure_ascii=False))

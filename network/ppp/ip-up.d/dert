@@ -2,10 +2,12 @@
 # pppd ip-up.d 钩子：PPPoE 拨上后记录会话起点 + 更新上游 DNS + 重放 QoS
 # 环境变量由 pppd 提供：$1=接口名 $2=tty $3=速率 $4=本地IP $5=对端IP $6=ipparam
 set -u
+# 测试缝：DERT_FSROOT 未设时为空串，路径与生产完全等价
+FS="${DERT_FSROOT:-}"
 # ${1:-} 而不是 $1：pppd 一定会传参，但手工调试时不带参数也不该因 -u 直接退出
 IFACE="${1:-}"
-RUNDIR="/run/dert"
-DNSDIR="/run/dert-dns"
+RUNDIR="${FS}/run/dert"
+DNSDIR="${FS}/run/dert-dns"
 CONF="${DNSDIR}/upstream.conf"
 mkdir -p "$RUNDIR" "$DNSDIR"
 
@@ -15,16 +17,24 @@ date +%s > "${RUNDIR}/ppp-session-start" 2>/dev/null
 # 观察②：与 70-dert-dns 的 ppp* 分支同构——合并而非全量覆盖。本钩子只产 v4，
 # 若重拨瞬间 ip-up 在 dispatcher 之后跑，全量覆盖会把已写入的 v6 上游冲掉，
 # 直到下一次 ppp0 事件才恢复；tmp 名带 $$：两个写者共用固定 .tmp 会交错写坏
+#
+# 绝不写注释行：dnsmasq 的 servers-file 语法里 `#` 是端口分隔符（server=1.2.3.4#53），
+# 不是注释符；写 `# 由…` 会让整行解析失败 → 零上游（v0.1.144 真机事故，P3-17）。
 {
-  echo "# 由 pppd ip-up.d 生成（$IFACE）— 请勿手工修改"
-  [ -f /etc/ppp/resolv.conf ] && grep -E '^nameserver' /etc/ppp/resolv.conf | awk '{print "server=" $2}'
+  [ -f "${FS}/etc/ppp/resolv.conf" ] && grep -E '^nameserver' "${FS}/etc/ppp/resolv.conf" | awk '{print "server=" $2}'
   [ -f "$CONF" ] && grep -E '^server=' "$CONF" | grep ':'
 } > "${CONF}.$$.tmp" 2>/dev/null
-mv -f "${CONF}.$$.tmp" "$CONF"
+# 两个来源都为空时不能拿空文件覆盖旧 CONF：dnsmasq 会零上游，dispatcher 也失去
+# v6 回退来源（P3-17）。保留旧文件，等下一次拿到有效上游再写。
+if [ -s "${CONF}.$$.tmp" ]; then
+  mv -f "${CONF}.$$.tmp" "$CONF"
+else
+  rm -f "${CONF}.$$.tmp" 2>/dev/null
+fi
 
 systemctl is-active --quiet dnsmasq && pkill -HUP -x dnsmasq 2>/dev/null || true
-[ -x /usr/local/lib/dert/qdisc-apply ] && /usr/local/lib/dert/qdisc-apply
-[ -x /usr/local/lib/dert/wan-addr-sync ] && /usr/local/lib/dert/wan-addr-sync
+[ -x "${FS}/usr/local/lib/dert/qdisc-apply" ] && "${FS}/usr/local/lib/dert/qdisc-apply"
+[ -x "${FS}/usr/local/lib/dert/wan-addr-sync" ] && "${FS}/usr/local/lib/dert/wan-addr-sync"
 
 # 把本机 /etc/resolv.conf 恢复成「首选 sing-box，回退 dnsmasq」。
 #
@@ -46,9 +56,9 @@ if systemctl is-active --quiet dnsmasq 2>/dev/null; then
         echo "# 由 DebRT 维护 —— 本机 DNS 由 nft 转到 sing-box:5353（表在则走代理）"
         echo "# pppd 的 usepeerdns 会改写本文件，每次拨号后由 ip-up.d/dert 恢复"
         echo "nameserver 127.0.0.1"
-    } > "/etc/resolv.conf.dert.$$" 2>/dev/null \
-      && mv -f "/etc/resolv.conf.dert.$$" /etc/resolv.conf 2>/dev/null \
-      || rm -f "/etc/resolv.conf.dert.$$" 2>/dev/null
+    } > "${FS}/etc/resolv.conf.dert.$$" 2>/dev/null \
+      && mv -f "${FS}/etc/resolv.conf.dert.$$" "${FS}/etc/resolv.conf" 2>/dev/null \
+      || rm -f "${FS}/etc/resolv.conf.dert.$$" 2>/dev/null
 fi
 
 # 注意：这里**不再**碰 IPv6 前缀相关的任何事。

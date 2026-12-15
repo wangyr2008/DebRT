@@ -417,8 +417,11 @@ def _sync_etc_hooks():
     _install(net + "/systemd/dert-pppoe.service",
              _fs("/etc/systemd/system/dert-pppoe.service"), 0o644)
     # v0.1.57：DNS 分流 drop-in（覆盖写，不判断是否存在）
+    # 注意 `systemctl list-unit-files <不存在>` 也返回 0（只打印 "0 unit files
+    # listed."）——必须再看输出里有没有 sing-box.service，否则没装 sing-box 的
+    # 机器也会被塞进 sing-box.service.d/。
     r = _sh(["systemctl", "list-unit-files", "sing-box.service"], timeout=30)
-    if r is not None and r.returncode == 0:
+    if r is not None and r.returncode == 0 and "sing-box.service" in (r.stdout or ""):
         _mkdir(_fs("/etc/systemd/system/sing-box.service.d"))
         try:
             with open(_fs("/etc/systemd/system/sing-box.service.d/20-dert-dns-split.conf"),
@@ -632,9 +635,13 @@ def apply(pkg):
 
     # 升级后自检并落日志（升级此前只验证面板能起）
     r = _sh([LIB + "/dert-priv", "selftest"], timeout=180)
+    # _sh 在超时/无法启动时返回 None：先判 None 再取 stdout，否则这里会抛
+    # AttributeError（except OSError 接不住），把升级流程直接打断在半路。
+    out = ((r.stdout or "") + (r.stderr or "")) if r is not None \
+        else "selftest: 执行超时或无法启动\n"
     try:
         with open(_fs("/var/log/dert-upgrade-selftest.log"), "a", encoding="utf-8") as f:
-            f.write((r.stdout or "") + (r.stderr or ""))
+            f.write(out)
     except OSError:
         pass
     if r is None or r.returncode != 0:

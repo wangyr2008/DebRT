@@ -325,10 +325,19 @@ def ensure_cache(reg, force=False):
             dest = os.path.join(CACHE_DIR, name)
             payload = {"version": 1, "rules": d["rules"] or []}
             try:
-                with open(dest, "w", encoding="utf-8") as f:
-                    json.dump(payload, f, ensure_ascii=False)
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                try:
+                    with open(dest, "rb") as f:
+                        old = f.read()
+                except OSError:
+                    old = None
+                # 内容没变就不重写：每次查询都重写一遍纯属写放大（还会无谓
+                # 刷 mtime，让「缓存何时更新」失真）
+                if old != raw:
+                    with open(dest, "wb") as f:
+                        f.write(raw)
                 entries[tag] = {"file": name, "format": "source", "url": "",
-                                "ts": now, "size": os.path.getsize(dest)}
+                                "ts": now, "size": len(raw)}
             except OSError as e:
                 errors.append({"tag": tag, "error": "写入失败：%s" % e})
             continue

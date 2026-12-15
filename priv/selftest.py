@@ -17,18 +17,26 @@ checks = []
 def add(name, ok, hint=""):
     checks.append({"name": name, "ok": bool(ok), "hint": hint})
 try:
-    json.load(open(E + "/config.json"))
+    with open(E + "/config.json") as f:
+        json.load(f)
     add("config.json 存在且可解析", True)
 except Exception as e:
     add("config.json 存在且可解析", False, f"解析失败：{e}；可从 /var/lib/dert/lastgood 恢复")
-if os.path.exists("/etc/resolv.conf"):
-    rc = open("/etc/resolv.conf").read()
-    add("/etc/resolv.conf 指向本机 dnsmasq", "nameserver 127.0.0.1" in rc,
+if os.path.exists(_FS + "/etc/resolv.conf"):
+    with open(_FS + "/etc/resolv.conf") as f:
+        rc = f.read()
+    # 与 health.py / applyops.sync_dns_upstream 同判据：有效行必须恰好一条
+    # nameserver 127.0.0.1（子串匹配会被 127.0.0.10 或多挂的运营商 DNS 骗过）
+    _ns = [l.strip() for l in rc.splitlines()
+           if l.strip() and not l.strip().startswith("#")]
+    add("/etc/resolv.conf 指向本机 dnsmasq", _ns == ["nameserver 127.0.0.1"],
         "被 dhcpcd 等覆写；重跑安装或收敛会自动修复")
-add("secrets.json 存在", os.path.exists("/etc/dert/secrets.json"))
+add("secrets.json 存在", os.path.exists(E + "/secrets.json"))
 for c in ("nft", "dnsmasq", "pppd", "curl", "python3", "ip"):
     add(f"命令可用: {c}", bool(shutil.which(c)), f"apt install {c}" if c in ("nft", "dnsmasq", "pppd") else "")
-add("netgen 校验", subprocess.run(["python3", "/usr/local/lib/dert/netgen.py", "--check"], capture_output=True).returncode == 0)
+add("netgen 校验", subprocess.run(
+    ["python3", _FS + "/usr/local/lib/dert/netgen.py", "--check"],
+    capture_output=True).returncode == 0)
 try:
     out = subprocess.run(["nft", "list", "table", "inet", "dert_base"], capture_output=True).returncode
     add("nft 表 dert_base 已加载", out == 0)

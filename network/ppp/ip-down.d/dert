@@ -1,18 +1,23 @@
 #!/bin/sh
 # pppd ip-down.d 钩子：会话结束，清掉会话起点（概览页不再显示旧会话时长）
 set -u
-rm -f /run/dert/ppp-session-start 2>/dev/null
+# 测试缝：DERT_FSROOT 未设时为空串，路径与生产完全等价
+FS="${DERT_FSROOT:-}"
+rm -f "${FS}/run/dert/ppp-session-start" 2>/dev/null
 # 上游 DNS：只去掉 v4 行，**v6 行要留着**。
 # 70-dert-dns 的 P3-17 说明过：重拨时 routable 事件往往早于 DHCPv6 学到 DNS，
 # 所以那边刻意保留旧文件，让 v6 上游能回退到上一份有效值。整份删掉等于把那条
 # 修复作废——ip-up 想从旧文件 grep v6 会扑空，dispatcher 的回退也落空，
 # 面板「IPv6 DNS」跟着变空，要等下一次 ppp0 事件或 6 小时收敛才恢复（审计 RT-07）。
 # v4 则一定会被 ip-up 用 /etc/ppp/resolv.conf 重写，留着只是指向已失效的旧地址。
-CONF=/run/dert-dns/upstream.conf
+# 只保留带冒号的 server= 行：非 server 行（例如旧版 ip-up 误写的 # 注释——dnsmasq
+# 的 servers-file 里 # 是端口分隔符）一并清掉，别让它继续污染上游文件。
+CONF="${FS}/run/dert-dns/upstream.conf"
 if [ -f "$CONF" ]; then
-    grep -v -E '^server=[0-9.]+$' "$CONF" > "$CONF.$$.tmp" 2>/dev/null \
-      && mv -f "$CONF.$$.tmp" "$CONF" 2>/dev/null \
-      || rm -f "$CONF.$$.tmp" 2>/dev/null
+    grep -E '^server=.*:' "$CONF" > "$CONF.$$.tmp" 2>/dev/null
+    if [ -f "$CONF.$$.tmp" ]; then
+        mv -f "$CONF.$$.tmp" "$CONF" 2>/dev/null || rm -f "$CONF.$$.tmp" 2>/dev/null
+    fi
 fi
 systemctl is-active --quiet dnsmasq && pkill -HUP -x dnsmasq 2>/dev/null || true
 
@@ -24,8 +29,8 @@ if systemctl is-active --quiet dnsmasq 2>/dev/null; then
         echo "# 由 DebRT 维护 —— 本机 DNS 由 nft 转到 sing-box:5353（表在则走代理）"
         echo "# pppd 的 usepeerdns 会改写本文件，每次拨号/掉线后由 DebRT 恢复"
         echo "nameserver 127.0.0.1"
-    } > "/etc/resolv.conf.dert.$$" 2>/dev/null \
-      && mv -f "/etc/resolv.conf.dert.$$" /etc/resolv.conf 2>/dev/null \
-      || rm -f "/etc/resolv.conf.dert.$$" 2>/dev/null
+    } > "${FS}/etc/resolv.conf.dert.$$" 2>/dev/null \
+      && mv -f "${FS}/etc/resolv.conf.dert.$$" "${FS}/etc/resolv.conf" 2>/dev/null \
+      || rm -f "${FS}/etc/resolv.conf.dert.$$" 2>/dev/null
 fi
 exit 0

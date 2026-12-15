@@ -162,6 +162,58 @@ class UnitsCase(unittest.TestCase):
         os.chmod(p, 0o755)
         self.a.ensure_own_units()   # 不抛就算通过
 
+    # ---------- maintain_singbox_dropin ----------
+
+    def _singbox_dropins(self, listed=True):
+        p = os.path.join(self.bindir, "systemctl")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\necho "systemctl $*" >> "$FAKELOG"\n'
+                    'if [ "$1" = "list-unit-files" ]; then printf "%s" "$FAKE_LU"; fi\n'
+                    'exit 0\n')
+        os.chmod(p, 0o755)
+        os.environ["FAKE_LU"] = ("sing-box.service enabled enabled\n" if listed
+                                 else "0 unit files listed.\n")
+        self.addCleanup(os.environ.pop, "FAKE_LU", None)
+        for name in ("wait-wan", "dns-split-sync", "nft-mark-sync"):
+            with open(os.path.join(self.lib, name), "w") as f:
+                f.write("#!/bin/sh\n")
+        dd = os.path.join(self.unitdir, "sing-box.service.d")
+        os.makedirs(dd, exist_ok=True)
+        for fname, text in (("10-dert-wait-wan.conf", "D10\n"),
+                            ("20-dert-dns-split.conf", "D20\n"),
+                            ("30-dert-nft-mark-sync.conf", "D30\n")):
+            with open(os.path.join(dd, fname), "w", encoding="utf-8") as f:
+                f.write(text)
+        return os.path.join(self.td, "etc/systemd/system/sing-box.service.d")
+
+    def test_dropin_not_created_without_singbox_unit(self):
+        """`list-unit-files <不存在>` 也返回 0——必须看输出，否则没装也会建目录。"""
+        dst = self._singbox_dropins(listed=False)
+        self.a.maintain_singbox_dropin()
+        self.assertFalse(os.path.isdir(dst))
+
+    def test_dropin_created_from_install_dir(self):
+        dst = self._singbox_dropins(listed=True)
+        self.a.maintain_singbox_dropin()
+        with open(os.path.join(dst, "10-dert-wait-wan.conf"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "D10\n")
+        self.assertIn("systemctl daemon-reload", self.calls())
+
+    def test_dropin_updates_stale_content(self):
+        """旧内容必须被更新（此前只补缺不更新，旧 drop-in 会永远留着）。"""
+        dst = self._singbox_dropins(listed=True)
+        os.makedirs(dst, exist_ok=True)
+        with open(os.path.join(dst, "20-dert-dns-split.conf"), "w",
+                  encoding="utf-8") as f:
+            f.write("OLD\n")
+        self.a.maintain_singbox_dropin()
+        with open(os.path.join(dst, "20-dert-dns-split.conf"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "D20\n")
+        open(self.log, "w").close()
+        self.a.maintain_singbox_dropin()
+        self.assertNotIn("systemctl daemon-reload", self.calls(),
+                         "内容已一致时不应重复 reload")
+
 
 if __name__ == "__main__":
     unittest.main()

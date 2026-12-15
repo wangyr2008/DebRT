@@ -15,6 +15,7 @@ import secrets as pysecrets
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 
 import auth
@@ -120,6 +121,25 @@ def _save_upload(body: bytes, prefix: str) -> str:
 
 # ---------------- 路由 ----------------
 _status_cache = {"ts": 0.0, "data": None}
+# ThreadingHTTPServer 下多个请求线程会同时读/写缓存；原地改 data 会把
+# 「版本/统计」串进别的请求的快照，读写缓存本身也要加锁。
+_status_lock = threading.Lock()
+# single-flight：缓存过期时只让一个线程去跑 `priv status`（冷缓存瞬间并发
+# 多个请求时，其余线程等它填完直接复用，不再各自 fork 一遍）。
+_status_refresh_lock = threading.Lock()
+# 设备列表用的静态绑定（每次 get_leases 都 config-get 太浪费；5s 缓存，
+# 保存配置后立刻失效）。
+_leases_cache = {"ts": 0.0, "static": None}
+_leases_lock = threading.Lock()
+
+
+def _invalidate_caches():
+    with _status_lock:
+        _status_cache["ts"] = 0.0
+        _status_cache["data"] = None
+    with _leases_lock:
+        _leases_cache["ts"] = 0.0
+        _leases_cache["static"] = None
 
 
 def handle(method, path, body: bytes, headers, client_ip=""):
@@ -268,12 +288,19 @@ def _wanq():
         return {}
 
 
-def get_status(body, headers):
-    # 3 秒缓存：前端 8s 轮询 + 每次内部 ~9 个子进程，缓存显著降载且无感（移交清单性能项）
+def _status_snapshot():
+    """取 3 秒内的状态快照；缓存失效时只放一个线程去采集（single-flight）。"""
     now = time.time()
-    if now - _status_cache["ts"] < 3 and _status_cache["data"] is not None:
-        st = _status_cache["data"]
-    else:
+    with _status_lock:
+        cached = _status_cache["data"]
+        if cached is not None and now - _status_cache["ts"] < 3:
+            return cached
+    with _status_refresh_lock:
+        now = time.time()
+        with _status_lock:
+            cached = _status_cache["data"]
+            if cached is not None and now - _status_cache["ts"] < 3:
+                return cached
         st = sysinfo.mock_status() if MOCK else priv("status", timeout=30)
         if not MOCK:
             # 正常由 status.py 带 dns；只有旧版 status.py 才会走到兜底。
@@ -282,8 +309,18 @@ def get_status(body, headers):
             _w = st.setdefault("wan", {})
             if "dns" not in _w:
                 _w["dns"] = _wan_dns()
-        _status_cache["ts"] = now
-        _status_cache["data"] = st
+        with _status_lock:
+            _status_cache["ts"] = now
+            _status_cache["data"] = st
+        return st
+
+
+def get_status(body, headers):
+    # 3 秒缓存：前端 8s 轮询 + 每次内部 ~9 个子进程，缓存显著降载且无感（移交清单性能项）
+    st = _status_snapshot()
+    # 浅拷贝后再挂每请求字段：缓存的原始快照不能被原地改（并发请求会看到
+    # 半更新的 version/stats/wanq，且上一次的字段会一直留在缓存对象里）。
+    st = dict(st)
     st["version"] = _version()  # mock/真实统一由 VERSION 文件决定（复审 R-06）
     stats = {
         "devices": st.get("leases_count"),
@@ -315,17 +352,33 @@ def post_config_section(section, body):
     elif section == "bind":
         payload = {"ports": data.get("ports", [])}
     out = priv("config-set", section, input_text=json.dumps(payload, ensure_ascii=False), timeout=300)
+    _invalidate_caches()   # 保存后立即反映到概览/设备列表，不等 TTL
     return 200, {"ok": True, "message": out.get("message", "已保存"),
                  "hint_singbox": out.get("hint_singbox", "")}, None
 
 
 # ---------------- 设备 / 备注 ----------------
+def _static_bindings():
+    """静态绑定列表（5s 缓存，避免设备列表每次轮询都 fork 一次 config-get）。"""
+    now = time.time()
+    with _leases_lock:
+        cached = _leases_cache["static"]
+        if cached is not None and now - _leases_cache["ts"] < 5:
+            return cached
+    cfg = priv("config-get", timeout=30).get("config", {})
+    static = cfg.get("static", [])
+    with _leases_lock:
+        _leases_cache["ts"] = now
+        _leases_cache["static"] = static
+    return static
+
+
 def get_leases(body, headers):
     if MOCK:
         return 200, {"leases": sysinfo._MOCK_LEASES, "static_count": 2}, None
-    cfg = priv("config-get", timeout=30).get("config", {})
-    leases = sysinfo.leases(cfg.get("static", []))
-    return 200, {"leases": leases, "static_count": len(cfg.get("static", []))}, None
+    static = _static_bindings()
+    leases = sysinfo.leases(static)
+    return 200, {"leases": leases, "static_count": len(static)}, None
 
 
 # ---------------- 调试模式（流量路径记录）----------------

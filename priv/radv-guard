@@ -22,7 +22,8 @@
 # 默认路由到期之前能救回来。
 set -u
 
-CFG=/etc/dert/config.json
+FS="${DERT_FSROOT:-}"
+CFG="${FS}/etc/dert/config.json"
 [ -f "$CFG" ] || exit 0
 
 # IPv6 关着就没有 radv，不检查

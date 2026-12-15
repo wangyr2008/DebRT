@@ -59,17 +59,27 @@ PODMAN_UNITS = ("podman.socket", "podman.service", "podman-restart.service")
 
 def _podman(action):
     if action == "start":
-        _sh(["systemctl", "start", "podman.socket", "podman.service"])
-        _sh(["podman", "start", "--all"], timeout=300)
+        r = _sh(["systemctl", "start", "podman.socket", "podman.service"])
+        if r is None or r.returncode != 0:
+            die("SVC", "启动 podman 服务失败", "请确认已安装 podman：apt install podman")
+        r = _sh(["podman", "start", "--all"], timeout=300)
+        if r is None or r.returncode != 0:
+            die("SVC", "启动容器失败", "部分容器可能未能启动，请稍后在容器页查看状态")
     elif action == "stop":
-        _sh(["podman", "stop", "--all"], timeout=300)
-        _sh(["systemctl", "stop", "podman.service", "podman.socket"])
+        r1 = _sh(["podman", "stop", "--all"], timeout=300)
+        r2 = _sh(["systemctl", "stop", "podman.service", "podman.socket"])
+        if r1 is None or r1.returncode != 0:
+            die("SVC", "停止容器失败", "部分容器可能仍在运行，请稍后在容器页查看状态")
+        if r2 is None or r2.returncode != 0:
+            die("SVC", "停止 podman 服务失败", "请确认已安装 podman：apt install podman")
     elif action == "enable":
         r = _sh(["systemctl", "enable", "--quiet"] + list(PODMAN_UNITS))
         if r is None or r.returncode != 0:
             die("SVC", "设置开机自启失败", "请确认已安装 podman：apt install podman")
     elif action == "disable":
-        _sh(["systemctl", "disable", "--quiet"] + list(PODMAN_UNITS))
+        r = _sh(["systemctl", "disable", "--quiet"] + list(PODMAN_UNITS))
+        if r is None or r.returncode != 0:
+            die("SVC", "取消开机自启失败", "请确认已安装 podman：apt install podman")
     else:
         die("USAGE", "service-ctl podman 需要 start|stop|enable|disable")
 
@@ -79,11 +89,14 @@ def _tailscale(action):
         die("TS_NOT_INSTALLED", "Tailscale 尚未安装", "请在「其他工具」中先一键安装")
     unit = "tailscaled.service"
     if action in ("start", "stop"):
-        _sh(["systemctl", action, unit])
+        r = _sh(["systemctl", action, unit])
     elif action in ("enable", "disable"):
-        _sh(["systemctl", action, "--quiet", unit])
+        r = _sh(["systemctl", action, "--quiet", unit])
     else:
         die("USAGE", "service-ctl tailscale 需要 start|stop|enable|disable")
+    if r is None or r.returncode != 0:
+        die("SVC", f"tailscale {action} 失败",
+            "请确认 tailscale 已安装且 systemd 正常：systemctl status tailscaled")
 
 
 def service_ctl(name, action):

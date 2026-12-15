@@ -220,8 +220,14 @@ def dns_checks(checks):
             txt = f.read()
     except OSError:
         txt = ""
-    check(checks, "dns:resolv_conf", "nameserver 127.0.0.1" in txt,
-          "指向本机 dnsmasq" if "nameserver 127.0.0.1" in txt
+    # 与 applyops.sync_dns_upstream 同判据：有效行必须**恰好**是
+    # `nameserver 127.0.0.1` 一条。子串匹配会被 `127.0.0.10` 或「前面/后面
+    # 还挂着运营商 DNS」骗过——pppd usepeerdns 追加第二条时路由器仍会绕过 dnsmasq。
+    ns = [l.strip() for l in txt.splitlines()
+          if l.strip() and not l.strip().startswith("#")]
+    resolv_ok = ns == ["nameserver 127.0.0.1"]
+    check(checks, "dns:resolv_conf", resolv_ok,
+          "指向本机 dnsmasq" if resolv_ok
           else "未指向 127.0.0.1（.lan 解析会失败）")
 
 

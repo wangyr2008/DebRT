@@ -197,6 +197,20 @@ class UpdateGuards(Base):
             next(i for i, c in enumerate(self.calls) if "podman stop -t 30" in c),
             "必须先创建新容器再停旧容器（审计 B-19）")
 
+    def test_start_failure_reported(self):
+        """新容器创建成功但 start 失败必须报错，不能静默当成功。"""
+        self.stub({"podman inspect -f {{.HostConfig.NetworkMode}}": "bridge\n",
+                   "podman inspect -f {{.HostConfig.Privileged}}": "false\n",
+                   "podman inspect -f {{.ImageName}}": "img:1\n",
+                   "podman inspect -f {{.HostConfig.RestartPolicy.Name}}": "always\n"})
+        self.stub_rc({"podman start": 125})
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit) as cm:
+            with redirect_stdout(buf):
+                self.C.podman_update("web")
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(json.loads(buf.getvalue())["code"], "CT_REBUILD_FAIL")
+
 
 class ComposeGet(Base):
     def test_reads_compose_from_fake_root(self):
@@ -213,6 +227,28 @@ class ComposeGet(Base):
         finally:
             self.P.ETC = old
         self.assertIn("nginx", d["content"])
+
+
+class ComposeDeploy(Base):
+    def test_failure_reported_even_if_container_exists(self):
+        """podman-compose 返回非 0 时必须报失败——即使 `podman ps -a` 能看到
+        created 状态的容器（否则「部署成功」是假象）。"""
+        import tempfile, shutil
+        td = tempfile.mkdtemp(prefix="dert-ct-")
+        self.addCleanup(shutil.rmtree, td, True)
+        self.P.ETC = td
+        self.P.RUN = td
+        with open(os.path.join(td, "compose.yaml"), "w") as f:
+            f.write("services: {}\n")
+        self.stub({"sh -c command -v podman-compose": "/usr/bin/podman-compose\n",
+                   "podman ps -a --filter": "web\n"})
+        self.stub_rc({"podman-compose": 1})
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit) as cm:
+            with redirect_stdout(buf):
+                self.C.act_compose_deploy()
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(json.loads(buf.getvalue())["code"], "COMPOSE_FAIL")
 
 
 if __name__ == "__main__":

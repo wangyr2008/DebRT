@@ -12,9 +12,10 @@
 # 为什么需要它：sing-box 的 tun auto_route 会在启动瞬间接管本机路由，若 WAN 未就绪，
 # 本机出站（含 networkd 的前缀委派、dnsmasq 上游查询）会被塞进 tun 形成死循环。
 set -u
+FS="${DERT_FSROOT:-}"
 
 WAIT_MAX="${SB_WAIT_WAN_TIMEOUT:-180}"
-CFG="/etc/dert/config.json"
+CFG="${FS}/etc/dert/config.json"
 
 read -r MODE WANIF <<<"$(python3 - "$CFG" <<'PY'
 import json, sys

@@ -396,6 +396,25 @@ class TestCache(Base):
         self.assertNotIn("t", entries)
         self.assertEqual(errors[0]["tag"], "t")
 
+    def test_inline_unchanged_is_not_rewritten(self):
+        reg = {"inline-a": {"type": "inline", "url": "", "format": "", "path": "",
+                            "rules": ["domain:example.com"]}}
+        entries, errors = self.R.ensure_cache(reg)
+        self.assertEqual(errors, [])
+        path = entries["inline-a"]["path"]
+        os.utime(path, (1000000000, 1000000000))
+        entries, errors = self.R.ensure_cache(reg)
+        self.assertEqual(errors, [])
+        self.assertEqual(int(os.stat(path).st_mtime), 1000000000,
+                         "inline 规则集内容未变时不应重写")
+        self.assertEqual(entries["inline-a"]["size"], os.path.getsize(path))
+        # 内容变了必须重写
+        reg["inline-a"]["rules"] = ["domain:example.org"]
+        self.R.ensure_cache(reg)
+        self.assertNotEqual(int(os.stat(path).st_mtime), 1000000000)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["rules"], ["domain:example.org"])
+
 
 class TestDnsPacket(Base):
     def test_parse_a_answer(self):

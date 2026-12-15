@@ -234,7 +234,13 @@ def device_map():
     """IP → 设备名。复用面板的 sysinfo（备注优先），不另写一套租约解析。"""
     try:
         here = os.path.dirname(os.path.abspath(__file__))
-        sys.path.insert(0, os.path.join(here, "panel"))
+        # 仓库布局是 priv/flowops.py + ../panel；安装后是扁平布局
+        # /usr/local/lib/dert/flowops.py + ./panel。两处都试，别只写死一种。
+        for cand in (os.path.join(here, "panel"),
+                     os.path.join(here, os.pardir, "panel")):
+            if os.path.isdir(cand):
+                sys.path.insert(0, os.path.abspath(cand))
+                break
         import sysinfo
         cfg = read_cfg()
         rows = sysinfo.leases(cfg.get("static") or [])
@@ -403,11 +409,14 @@ def show(minutes=10, include_dns=False, limit=200, since=None, until=None):
     counts = {}
     for r in recs:
         counts[r["path"]] = counts.get(r["path"], 0) + 1
+    # total 是截断前的总条数（counts 也是按全量统计的）；写成截断后的
+    # len(recs) 会让面板在命中上限时误报"只有 limit 条"
+    total = len(recs)
     # 新的在前：排查时关心的是「刚才发生了什么」
     recs = list(reversed(recs))[:limit]
     return {"ok": True, "minutes": minutes, "since": since or "", "until": until or "",
             "enabled": flow_enabled(),
-            "chain_present": chain_present(), "total": len(recs),
+            "chain_present": chain_present(), "total": total,
             "counts": counts, "records": recs}
 
 

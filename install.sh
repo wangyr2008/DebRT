@@ -207,7 +207,7 @@ fi
 c_info "启用服务..."
 # sing-box 共存：检测到 sing-box.service 时，自动挂"等 WAN 就绪"drop-in
 # （防止 auto_route 在 WAN 未就绪时形成路由死循环；收敛流程也会维护，见 COEXISTENCE.md）
-if systemctl list-unit-files sing-box.service >/dev/null 2>&1; then
+if systemctl list-unit-files sing-box.service 2>/dev/null | grep -q '^sing-box\.service'; then
   mkdir -p /etc/systemd/system/sing-box.service.d
   install -m 644 "$SRC_DIR/systemd/sing-box.service.d/10-dert-wait-wan.conf" \
     /etc/systemd/system/sing-box.service.d/10-dert-wait-wan.conf

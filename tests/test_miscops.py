@@ -182,6 +182,32 @@ class ServiceCtl(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(out["code"], "TS_NOT_INSTALLED")
 
+    def _fail(self, name, code=1):
+        p = os.path.join(self.s.bindir, name)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\necho "%s $*" >> "$FAKELOG"\nexit %d\n' % (name, code))
+        os.chmod(p, 0o755)
+
+    def test_podman_start_failure_reported(self):
+        self._fail("systemctl")
+        rc, out = run(self.s.m.service_ctl, "podman", "start")
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "SVC")
+
+    def test_podman_container_start_failure_reported(self):
+        self._fail("podman")
+        rc, out = run(self.s.m.service_ctl, "podman", "start")
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "SVC")
+
+    def test_tailscale_start_failure_reported(self):
+        # shutil.which 要能找到 tailscale，再让 systemctl 失败
+        self._fail("tailscale", 0)
+        self._fail("systemctl")
+        rc, out = run(self.s.m.service_ctl, "tailscale", "start")
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "SVC")
+
 
 if __name__ == "__main__":
     unittest.main()

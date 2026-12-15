@@ -257,6 +257,14 @@ def act_uninstall():
     P.ok_out(message="sing-box 已卸载（原配置备份在 /var/lib/dert/）")
 
 
+def _ver_tuple(v):
+    """`1.14.7` → (1, 14, 7)。解析失败返回 (0,)，调用方按「不高于」处理。"""
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except (TypeError, ValueError):
+        return (0,)
+
+
 def act_check():
     cur = ""
     m = re.search(r"[0-9]+\.[0-9]+\.[0-9]+", _out(["sing-box", "version"]))
@@ -280,9 +288,14 @@ def act_check():
     if not latest:
         P.die("SB_NET", "无法获取 sing-box 最新版本", "GitHub 可能限流，可稍后重试")
 
-    if latest == cur:
+    # 按版本号比较而不是字符串相等：本地版本比 latest 新（提前装了预发布/新版）
+    # 时字符串不等会误报「发现新版本」，点更新反而降级。
+    cur_t, latest_t = _ver_tuple(cur), _ver_tuple(latest)
+    if latest_t <= cur_t:
+        msg = (f"已是最新版本 v{cur}" if latest_t == cur_t
+               else f"当前 v{cur} 已高于最新发布 v{latest}，无需更新")
         P.ok_pairs("up_to_date", "true", "current", cur, "latest", latest,
-                   "message", f"已是最新版本 v{cur}")
+                   "message", msg)
     else:
         P.ok_pairs("up_to_date", "false", "current", cur, "latest", latest,
                    "message", f"发现新版本 v{latest}（当前 v{cur}）")
@@ -313,6 +326,18 @@ def act_sub_set():
 
 
 # ---------------------------------------------------------------- 自动更新
+def _cron_has_jobs(lines):
+    """cron.d 文件里是否还有真正的任务行（环境变量/注释/空行不算）。"""
+    for l in lines:
+        s = l.strip()
+        if not s or s.startswith("#"):
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=", s):
+            continue        # SHELL=/PATH= 之类的环境变量行
+        return True
+    return False
+
+
 def act_schedule():
     try:
         body = json.loads(sys.stdin.read() or "{}")
@@ -327,7 +352,9 @@ def act_schedule():
                     kept = [l for l in f if "/usr/local/bin/sb update" not in l]
             except OSError:
                 kept = []
-            if any(l.strip() for l in kept):
+            # 只剩 SHELL=/PATH= 这类环境变量行（没有其它任务）时整份删掉，
+            # 不留下没有任何任务的孤儿 cron 文件
+            if _cron_has_jobs(kept):
                 P.write_atomic(CRON, "".join(kept), 0o644)
             else:
                 try:
@@ -348,10 +375,22 @@ def act_schedule():
             break
 
     os.makedirs(os.path.dirname(CRON), exist_ok=True)
-    body_txt = ("SHELL=/bin/sh\n"
-                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
-                f"{mm} {hh} * * * root /usr/local/bin/sb update\n")
-    P.write_atomic(CRON, body_txt, 0o644)
+    # 保留文件里的其它行（其它任务的 cron 行与注释），只替换 sb update 那一行
+    try:
+        with open(CRON, encoding="utf-8") as f:
+            kept = [l for l in f if "/usr/local/bin/sb update" not in l]
+    except OSError:
+        kept = []
+    lines = [l if l.endswith("\n") else l + "\n" for l in kept if l.strip()]
+    # cron 默认 PATH 不含 /usr/local/bin；缺了这两行 sb 会找不到或环境不对。
+    # 已有就不动（避免把用户/其它工具加的环境变量行改掉）。
+    if not any(l.startswith("SHELL=") for l in lines):
+        lines.insert(0, "SHELL=/bin/sh\n")
+    if not any(l.startswith("PATH=") for l in lines):
+        idx = 1 if lines and lines[0].startswith("SHELL=") else 0
+        lines.insert(idx, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n")
+    lines.append(f"{mm} {hh} * * * root /usr/local/bin/sb update\n")
+    P.write_atomic(CRON, "".join(lines), 0o644)
     P.ok_out(time=tm, message=f"配置自动更新已设为每天 {tm}")
 
 

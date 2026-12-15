@@ -7,6 +7,77 @@
 
 ## [Unreleased]
 
+## [0.1.166] - 2026-12-15
+
+> 全项目审查后的修复与优化版本：高优先级 5 类（会直接导致真机故障或功能失效）、
+> 中优先级 11 项、低优先级 6 项，外加 5 项性能与轮询优化，并补齐对应行为测试与守卫。
+> 最要紧的是 ppp 钩子往 dnsmasq 的 `upstream.conf` 写 `#` 注释（与 0.1.144 真机事故同源），
+> 以及 `systemctl list-unit-files <不存在>` 恒返回 0 导致的 sing-box 探测误判。
+
+### Fixed
+
+- **ppp 钩子 upstream.conf 回归**：`ip-up.d` 不再写 `#` 注释行（dnsmasq 把 `#` 当端口分隔符），
+  先写 `.$$.tmp`、两来源都非空才原子替换，避免双空覆盖旧配置；`ip-down.d` 改为只保留带冒号的
+  `server=` 行后原子替换。
+- **升级自检超时崩溃**：`upgradeops.py` selftest 在命令超时（`r is None`）时不再抛
+  `AttributeError`，日志写「执行超时或无法启动」。
+- **sing-box 单元探测误判**：`systemctl list-unit-files <不存在>` 也返回 0，`upgradeops.py`、
+  `install.sh`、`uninstall.sh` 改为 grep `^sing-box\.service`。
+- **卸载漏清单元**：`uninstall.sh` 补 `dert-radv-guard`、`dert-wanq` 的 service/timer 与
+  `/etc/systemd/journald.conf.d/dert.conf`。
+- **sing-box 工具**：`act_check` 版本比较方向修正（已高于最新发布时提示无需更新）；
+  `act_schedule` off 时只剩 `KEY=` 环境变量行也删除文件，on 时保留用户其它 cron 行、
+  缺失才补 `SHELL`/`PATH`。
+- **配置回滚**：`configops.py` 回滚失败报 `APPLY_ROLLBACK_FAILED`；回滚后重放只跑失败动作，
+  全部失败才跑完整 plan。
+- **服务控制**：`miscops.py` 的 podman start/stop/enable/disable 与 tailscale 全部检查返回码，
+  失败报 `SVC`；stop 分别检查停容器与停服务两步。
+- **面板并发缓存**：`panel/api.py` 的 `get_status` 缓存读写加锁、取出后浅拷贝再挂每请求字段；
+  `panel/dert_panel.py` 抽出 `_common_headers()`，`_send`/`_redirect` 统一发安全响应头。
+- **备份与恢复出厂**：`backupops.py` 恢复出厂前备份失败即删半成品并取消；pre-factory 备份
+  按 mtime 只留最近 3 份；`default_config` 补 `allow_lan_proxy: False`、`dns_hijack: True`、
+  `require_signature: True`。
+- **sing-box drop-in 维护**：`applyops.py` 未装 sing-box 不建目录；内容不一致即更新（优先读
+  安装目录里的文件），一致时跳过 reload。
+- **sing-box 残留规则清理**：`singbox-cleanup` 修正 awk 因 `ip rule show` 首列带冒号永远匹配
+  不到的问题，并补 `0x04000000`/`0x08000000` 高位 mark（sing-box 1.14.5/1.14.6）。
+- **健康检查**：`health.py` 与 `selftest.py` 的 resolv.conf 判据改为严格等于
+  `["nameserver 127.0.0.1"]`（过滤空行与 `#` 注释）。
+- **静态地址校验**：`validate.py` 增加静态 IP 必须在 LAN 子网内、且不能等于路由器 LAN IP
+  （`STATIC_NOT_IN_LAN`）。
+- **流量走向**：`flowops.py` 的 `device_map` 兼容 `panel` 与 `../panel` 两个路径；
+  `show()` 的 `total` 为截断前总数。
+- **pppoe-watchdog**：无载波分支不再清 flag（与注释语义一致）。
+- **脚本健壮性**：`dns-split-sync` 的 lan-prefix 临时文件带 PID 并在失败时清理；
+  `status.py`/`selftest.py` 多处文件读取改 `with`；`container.py` 的 `podman_update`
+  检查 `podman start` 返回码，`act_compose_deploy` 用 `final_rc` 跟踪首跑与重试，失败即报
+  `COMPOSE_FAIL`。
+
+### Changed
+
+- **性能与轮询优化**：
+  - `netwatch` 事件尾沿合并（安静窗口内排空后续事件再统一对账；bash ≥4 用 0.3s，
+    macOS 自带 3.2 退回 1s），日志记录真实重建原因（`table_missing`/`old_dnat`/`no_set_wl`）。
+  - `/api/status` single-flight：冷缓存并发只跑一次 `priv status`；保存配置后立即失效状态与
+    设备缓存；`get_leases` 静态绑定加 5s 缓存；`status.py` 合并两次 `systemctl is-active`
+    为一次多单元调用。
+  - `netgen.detect_singbox_marks`：ip rule 观测值未变时跳过 `sing-box version` 探测与重复写盘。
+  - `routecheck.ensure_cache`：inline 规则集内容未变不重写文件。
+  - 前端 8s 轮询只在概览页刷新 `/api/status`（`app.js?v=25 → 26`），其它页签不再白跑。
+- **测试缝**：`qdisc-apply`、`wan-addr-sync` 改走 `lib.sh` 的 `DERT_ETC`；
+  `wait-dns-upstream`、`wait-wan`、`radv-guard`、`75-dert-pppoe-hotplug`、`80-dert-cake`、
+  `netwatch` 补齐 `DERT_FSROOT`；`90-dert-lan-prefix` 的 `lan-prefix` 基线改原子写。
+
+### Added
+
+- 新增 `tests/test_ppp_hooks.py`、`tests/test_singbox_cleanup.py`、`tests/test_selftest.py`、
+  `tests/test_panel_api.py`；补充 `test_singbox.py`、`test_configops.py`、`test_miscops.py`、
+  `test_backupops.py`、`test_health.py`、`test_flowops.py`、`test_units.py`、
+  `test_validate_rules.py`、`test_container.py`、`test_netwatch.py`、`test_routecheck.py`、
+  `test_netgen_artifacts.py` 等行为测试。
+- 守卫 `.github/scripts/test_guards.py`：P3-17 增加 ip-up 写入块不得含 `echo "#` 的局部断言；
+  新增卸载清单断言（radv-guard/wanq 单元与 journald drop-in）。
+
 ## [0.1.165] - 2026-12-15
 
 > 0.1.164 的侧边栏 SF Symbols 图标**上下颠倒了**（用户一眼看出）：`gauge`、`macbook.and.iphone`、

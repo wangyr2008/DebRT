@@ -299,14 +299,22 @@ def config_set(section):
 
     if failed or err_hint:
         # 回滚到修改前配置并重放
-        restore(tag)
+        if not restore(tag):
+            # 回滚都失败了：绝不能谎称「已自动回滚」——磁盘上现在是「新配置
+            # 写了一半/已写但没生效」的状态，必须让用户立刻看到并手工恢复。
+            die("APPLY_ROLLBACK_FAILED", "配置未能生效，且自动回滚失败",
+                err_hint or "请从 /var/lib/dert/lastgood 恢复修改前的配置，或重新保存")
         stage2 = tempfile.mkdtemp(prefix="stage.", dir=RUN)
         man2 = os.path.join(stage2, "manifest.json")
         ok2, _o2, _e2 = applyops.generate(stage2)
         if ok2:
             applyops.apply_stage_files(stage2, man2)
             applyops.cleanup_stale(man2)
-            applyops.run_actions(plan_for_section(section))
+            # 只重放真正失败的动作；失败列表为空或全是验证项（如 "wan"）时
+            # 退回整段计划——旧配置需要把服务拉回一致状态。
+            plan = plan_for_section(section).split()
+            replay = [a for a in plan if a in failed] or plan
+            applyops.run_actions(" ".join(replay))
         shutil.rmtree(stage2, ignore_errors=True)
         if not err_hint:
             err_hint = "已自动恢复到修改前的可用配置，未生效的修改请检查后重试"

@@ -286,6 +286,61 @@ class TestNftBase(unittest.TestCase):
             finally:
                 ng.MARKS_STATE, ng.SINGBOX_CONFIG, ng._MARKS_CACHE = saved
 
+    def test_detect_skips_version_probe_when_observed_unchanged(self):
+        """ip rule 命中且观测记录未变时，不再额外 fork 一次 `sing-box version`。"""
+        ng = self.ng
+
+        class _R:
+            stdout = ("9000:\tfrom all fwmark 0x8000000/0x1c000000 goto 9002\n"
+                      "9001:\tfrom all fwmark 0x4000000 lookup 2022\n")
+
+        with tempfile.TemporaryDirectory() as td:
+            state = os.path.join(td, "marks.json")
+            ng.save_observed_marks(ng.MARKS_HIGH, "iprule", (1, 14, 6), path=state)
+            saved = (ng.MARKS_STATE, ng.SINGBOX_CONFIG, ng._MARKS_CACHE,
+                     ng._singbox_version_tuple, ng.subprocess.run)
+            calls = []
+            ng.MARKS_STATE = state
+            ng.SINGBOX_CONFIG = os.path.join(td, "absent.json")
+            ng._MARKS_CACHE = None
+            ng._singbox_version_tuple = lambda: calls.append(1) or (1, 14, 6)
+            ng.subprocess.run = lambda *a, **k: _R()
+            try:
+                self.assertEqual(ng.detect_singbox_marks(), ng.MARKS_HIGH)
+                self.assertEqual(calls, [], "观测值未变时不该再探测 sing-box 版本")
+            finally:
+                (ng.MARKS_STATE, ng.SINGBOX_CONFIG, ng._MARKS_CACHE,
+                 ng._singbox_version_tuple, ng.subprocess.run) = saved
+
+    def test_detect_records_when_marks_changed(self):
+        """观测值变了（换了 sing-box 版本）→ 重新探测版本并落盘。"""
+        ng = self.ng
+
+        class _R:
+            stdout = ("9000:\tfrom all fwmark 0x8000000/0x1c000000 goto 9002\n"
+                      "9001:\tfrom all fwmark 0x4000000 lookup 2022\n")
+
+        with tempfile.TemporaryDirectory() as td:
+            state = os.path.join(td, "marks.json")
+            ng.save_observed_marks(ng.MARKS_LEGACY, "iprule", (1, 14, 4), path=state)
+            saved = (ng.MARKS_STATE, ng.SINGBOX_CONFIG, ng._MARKS_CACHE,
+                     ng._singbox_version_tuple, ng.subprocess.run)
+            calls = []
+            ng.MARKS_STATE = state
+            ng.SINGBOX_CONFIG = os.path.join(td, "absent.json")
+            ng._MARKS_CACHE = None
+            ng._singbox_version_tuple = lambda: calls.append(1) or (1, 14, 6)
+            ng.subprocess.run = lambda *a, **k: _R()
+            try:
+                self.assertEqual(ng.detect_singbox_marks(), ng.MARKS_HIGH)
+                self.assertEqual(calls, [1])
+                marks, meta = ng.load_observed_marks(state)
+                self.assertEqual(marks, ng.MARKS_HIGH)
+                self.assertEqual(meta["singbox"], "1.14.6")
+            finally:
+                (ng.MARKS_STATE, ng.SINGBOX_CONFIG, ng._MARKS_CACHE,
+                 ng._singbox_version_tuple, ng.subprocess.run) = saved
+
     def test_parse_marks_from_iprules(self):
         # 运行中 sing-box 的绝对真值就在 auto_route 的 ip rule 里（两套方案同构）
         new_rules = ("9000:\tfrom all fwmark 0x8000000/0x1c000000 goto 9002\n"

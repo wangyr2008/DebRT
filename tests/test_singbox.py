@@ -224,6 +224,57 @@ class Schedule(Base):
                 with self.assertRaises(SystemExit):
                     self.call(self.S.act_schedule, stdin=json.dumps({"time": bad}))
 
+    def test_on_preserves_other_jobs_and_custom_env(self):
+        """开启自动更新不能整文件覆盖：其它任务的 cron 行必须保留。"""
+        self.write("etc/cron.d/sing-box",
+                   "SHELL=/bin/sh\nPATH=/opt/bin:/usr/bin\n"
+                   "5 6 * * * root /usr/bin/other-job\n"
+                   "0 4 * * * root /usr/local/bin/sb update\n")
+        self.call(self.S.act_schedule, stdin=json.dumps({"time": "03:15"}))
+        txt = self.read("etc/cron.d/sing-box")
+        self.assertIn("5 6 * * * root /usr/bin/other-job", txt)
+        self.assertIn("15 3 * * * root /usr/local/bin/sb update", txt)
+        self.assertNotIn("0 4 * * * root /usr/local/bin/sb update", txt)
+        self.assertEqual(txt.count("SHELL="), 1)
+        self.assertIn("PATH=/opt/bin:/usr/bin", txt, "已有的 PATH 行不能重复/覆盖")
+
+    def test_off_deletes_file_when_only_env_left(self):
+        """只剩 SHELL=/PATH= 这类环境变量行时不能留下无任务的孤儿 cron 文件。"""
+        self.write("etc/cron.d/sing-box",
+                   "SHELL=/bin/sh\n"
+                   "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+                   "0 4 * * * root /usr/local/bin/sb update\n")
+        self.call(self.S.act_schedule, stdin=json.dumps({"time": "off"}))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.root, "etc/cron.d/sing-box")))
+
+
+class Check(Base):
+    """`check` 必须按版本号比较，不能字符串相等（本地更新时会误报有新版本）。"""
+
+    def _stub(self, cur_ver, latest_tag):
+        self.fake_bin("sing-box", 'echo "sing-box version %s"' % cur_ver)
+        self.fake_bin("curl",
+                      'printf "https://github.com/SagerNet/sing-box/releases/tag/v%s"'
+                      % latest_tag)
+        os.environ["PATH"] = self.bin + os.pathsep + os.environ.get("PATH", "")
+
+    def test_local_newer_reports_up_to_date(self):
+        self._stub("1.15.0", "1.14.7")
+        d = self.call(self.S.act_check)
+        self.assertTrue(d["up_to_date"])
+        self.assertEqual(d["latest"], "1.14.7")
+
+    def test_newer_release_detected(self):
+        self._stub("1.14.6", "1.14.7")
+        d = self.call(self.S.act_check)
+        self.assertFalse(d["up_to_date"])
+
+    def test_same_version_up_to_date(self):
+        self._stub("1.14.7", "1.14.7")
+        d = self.call(self.S.act_check)
+        self.assertTrue(d["up_to_date"])
+
 
 class DashSet(Base):
     def test_sets_url(self):

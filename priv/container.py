@@ -182,7 +182,11 @@ def podman_update(cname):
     if r is None or r.returncode != 0:
         P.die("CT_REBUILD_FAIL", "新容器已就绪但改名失败",
               f"可在系统上执行 podman start {tmp_name} 手工接管")
-    P.run(["podman", "start", cname])
+    r = P.run(["podman", "start", cname])
+    if r is None or r.returncode != 0:
+        P.die("CT_REBUILD_FAIL", f"容器 {cname} 已重建但启动失败",
+              f"旧容器已被替换；可在系统上执行 podman start {cname} 重试，"
+              f"或查看 podman logs {cname} 排查原因")
 
 
 def act_pull(img):
@@ -231,17 +235,20 @@ def act_compose_deploy():
 
     os.makedirs(P.RUN, exist_ok=True)
     logf = os.path.join(P.RUN, "compose." + os.urandom(4).hex())
+    final_rc = 1
     with open(logf, "w") as lf:
         r = P.run(["podman-compose", "-f", P.ETC + "/compose.yaml", "-p", "dert",
                    "up", "-d"], timeout=600)
         if r:
             lf.write(r.stdout or "")
             lf.write(r.stderr or "")
+        final_rc = r.returncode if r is not None else 1
 
         if r is None or r.returncode != 0:
             # pod 建立时 cgroup slice 竞态：报 OCI "No such file or directory"
             # 且容器 State=created —— 重试一次即好（真机实测一次）
-            logtext = open(logf, encoding="utf-8", errors="replace").read()
+            with open(logf, encoding="utf-8", errors="replace") as f:
+                logtext = f.read()
             if "no such file or directory" in logtext.lower() or "OCI runtime" in logtext:
                 names = P.run_out(["podman", "ps", "-a", "--filter",
                                    "label=com.docker.compose.project=dert",
@@ -257,13 +264,17 @@ def act_compose_deploy():
                         if r2:
                             lf.write(r2.stdout or "")
                             lf.write(r2.stderr or "")
+                        # 重试结果也要参与成功判定：此前只写日志，后面用
+                        # `podman ps -a` 看到 created 的容器仍会报「已部署」
+                        final_rc = r2.returncode if r2 is not None else 1
 
     names = P.run_out(["podman", "ps", "-a", "--filter",
                        "label=com.docker.compose.project=dert",
                        "--format", "{{.Names}}"]).split()
-    if not names:
-        tail = " ".join(open(logf, encoding="utf-8", errors="replace")
-                        .read().splitlines()[-4:])[:260]
+    with open(logf, encoding="utf-8", errors="replace") as f:
+        loglines = f.read().splitlines()
+    if not names or final_rc != 0:
+        tail = " ".join(loglines[-4:])[:260]
         try:
             os.unlink(logf)
         except OSError:
@@ -271,8 +282,7 @@ def act_compose_deploy():
         P.die("COMPOSE_FAIL", "Compose 部署失败",
               f"常见原因：语法错误、镜像名/标签不存在、端口被占用。日志：{tail}")
 
-    tail = " ".join(open(logf, encoding="utf-8", errors="replace")
-                    .read().splitlines()[-3:])[:200]
+    tail = " ".join(loglines[-3:])[:200]
     try:
         os.unlink(logf)
     except OSError:

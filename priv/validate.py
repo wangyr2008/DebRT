@@ -296,9 +296,19 @@ def norm_dhcp(section, data, lan=None):
     return {"enabled": enabled, "pool_start": ps, "pool_end": pe, "lease": lease, "dns1": d1, "dns2": d2, "gw": gw}
 
 
-def norm_static(section, data):
+def norm_static(section, data, lan=None):
     if not isinstance(data, list):
         fail("VALIDATE", "静态绑定数据格式不正确")
+    # LAN 子网：保存静态绑定时必须落在 LAN 网段内且不与路由器 LAN IP 冲突
+    # （此前只在 netgen 收敛期拦，面板先提示保存成功、随后才回滚，见 review）。
+    net = lan_ip = None
+    if isinstance(lan, dict) and lan.get("ip") and lan.get("mask"):
+        try:
+            net = ipaddress.IPv4Network("%s/%s" % (lan["ip"], lan["mask"]),
+                                        strict=False)
+            lan_ip = ipaddress.IPv4Address(lan["ip"])
+        except ValueError:
+            net = None
     out, seen_mac, seen_ip = [], set(), set()
     for s in data:
         if not isinstance(s, dict):
@@ -308,8 +318,16 @@ def norm_static(section, data):
         mac = as_str(s.get("mac"), "MAC").upper()
         need(NAME_RE.match(name), "STATIC_NAME_BAD", f"设备名 {name!r} 不合法", "支持 1–32 位中英文、数字、点、横线、空格")
         need(is_ipv4(ip), "STATIC_IP_BAD", f"IP {ip!r} 无效")
-        need(ipaddress.IPv4Address(ip).is_private, "STATIC_IP_BAD",
-             f"IP {ip} 不在私网段", "静态分配 IP 需为私网地址，且须位于 LAN 子网内（保存时进一步校验）")
+        addr = ipaddress.IPv4Address(ip)
+        need(addr.is_private, "STATIC_IP_BAD",
+             f"IP {ip} 不在私网段", "静态分配 IP 需为私网地址，且须位于 LAN 子网内")
+        if net is not None:
+            need(addr in net, "STATIC_NOT_IN_LAN",
+                 f"静态绑定「{name}」的 IP {ip} 不在 LAN 网段 {net} 内",
+                 "请改用 LAN 子网内的地址")
+            need(addr != lan_ip, "STATIC_NOT_IN_LAN",
+                 f"静态绑定「{name}」的 IP 与路由器 LAN IP 相同",
+                 f"请改用 {net} 内其他未占用地址")
         need(MAC_RE.match(mac), "STATIC_MAC_BAD", f"MAC {mac!r} 格式不正确", "格式示例：AA:BB:CC:DD:EE:FF")
         need(mac not in seen_mac, "STATIC_DUP", f"MAC {mac} 重复绑定")
         need(ip not in seen_ip, "STATIC_DUP", f"IP {ip} 重复绑定")
@@ -547,7 +565,8 @@ def main():
         "ipv6": lambda: norm_ipv6(section, data),
         "lan": lambda: norm_lan(section, data, cur),
         "dhcp": lambda: norm_dhcp(section, data, cur.get("lan") if cur else None),
-        "static": lambda: norm_static(section, data.get("list", [])),
+        "static": lambda: norm_static(section, data.get("list", []),
+                                      cur.get("lan") if cur else None),
         "qos": lambda: norm_qos(section, data),
         "firewall": lambda: norm_firewall(section, data, cur),
         "upgrade": lambda: norm_upgrade(section, data, cur),

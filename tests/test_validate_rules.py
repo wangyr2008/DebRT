@@ -114,6 +114,35 @@ class TestAllowLanProxy(unittest.TestCase):
         self.assertFalse(out["data"].get("allow_lan_proxy"))
 
 
+class TestStaticBinding(unittest.TestCase):
+    """静态绑定必须落在 LAN 子网内且不能占用路由器 LAN IP（此前只在 netgen 拦）。"""
+
+    CUR = {"lan": {"ip": "192.168.10.1", "mask": "255.255.255.0"},
+           "wan": {"mode": "dhcp"},
+           "ipv6": {"enabled": False, "mode": "native"}}
+
+    def test_outside_lan_subnet_rejected(self):
+        rc, out = support.run_validate("static", {"list": [
+            {"name": "nas", "ip": "192.168.20.5", "mac": "AA:BB:CC:DD:EE:FF"}]},
+            self.CUR)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "STATIC_NOT_IN_LAN")
+
+    def test_router_lan_ip_rejected(self):
+        rc, out = support.run_validate("static", {"list": [
+            {"name": "nas", "ip": "192.168.10.1", "mac": "AA:BB:CC:DD:EE:FF"}]},
+            self.CUR)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "STATIC_NOT_IN_LAN")
+
+    def test_in_lan_subnet_accepted(self):
+        rc, out = support.run_validate("static", {"list": [
+            {"name": "nas", "ip": "192.168.10.50", "mac": "aa:bb:cc:dd:ee:ff"}]},
+            self.CUR)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["data"][0]["mac"], "AA:BB:CC:DD:EE:FF")
+
+
 class TestWanLanOverlap(unittest.TestCase):
     """审计 RT-17：静态 WAN 与 LAN 同网段 → 路由冲突、整机不通。"""
 

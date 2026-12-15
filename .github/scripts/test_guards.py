@@ -334,6 +334,11 @@ assert re.search(r'\[ -n "\$V6" \] \|\| V6=\$\(grep', _hook2), \
 # 回放中毒缓存 → 全网 DNS fakeip（1.14.6 故障链的最后一环）。禁止生成注释行。
 assert not re.search(r'echo\s+"#', _hook2), \
     "P3-17 回归：70-dert-dns 又往 upstream.conf 写 # 注释行（servers-file 里 # 是端口分隔符，dnsmasq 会零上游）"
+# v0.1.166：ip-up.d 也曾写注释行。只查写 upstream.conf 的那个块——同一脚本后面
+# 写 /etc/resolv.conf 的 heredoc 带 `#` 注释是合法的，不能一起误杀。
+_ipup_upblk = re.search(r'\{\n(.*?)\n\}\s*>\s*"\$\{CONF\}\.\$\$\.tmp"', _ipup, re.S)
+assert _ipup_upblk and not re.search(r'echo\s+"#', _ipup_upblk.group(1)), \
+    "P3-17 回归：ip-up.d 往 upstream.conf 写 # 注释行（servers-file 里 # 是端口分隔符，dnsmasq 会零上游）"
 
 # P3-18：WAN 重拨换 IPv6 前缀后有两处陈旧状态必须修——
 #   ① sing-box 的 auto_redirect 只在启动时构建 nft 集合 inet6_local_address_set，
@@ -1154,6 +1159,20 @@ assert _wd.count("python3 -c") == 1, \
 # 周期改动必须重启 timer 才生效：enable --now 对已在运行的 timer 是空操作
 assert '["systemctl", "restart", "dert-pppoe-watchdog.timer"]' in _upg_src_all, \
     "P3-29 回归：升级通道不重启看门狗 timer（新周期要等下次开机才生效）"
+
+# v0.1.166：卸载清单必须覆盖全部自有单元与 journald drop-in——漏了的话卸载后
+# radv-guard / wanq 定时器继续跑（还会去碰已删的脚本），日志上限配置也残留。
+_un_bad = []
+_un_stop = next((l for l in _un.splitlines() if "systemctl disable --now" in l), "")
+for _u in ("dert-radv-guard.service", "dert-radv-guard.timer",
+           "dert-wanq.service", "dert-wanq.timer",
+           "/etc/systemd/journald.conf.d/dert.conf"):
+    if _u not in _un:
+        _un_bad.append(_u)
+for _u in ("dert-radv-guard.timer", "dert-wanq.timer"):
+    if _u not in _un_stop:
+        _un_bad.append("disable --now 缺 " + _u)
+assert _un_bad == [], "卸载清单缺：%s" % "、".join(_un_bad)
 
 # ---- P3-30：所有 shell 脚本必须有 set -u（v0.1.73）----
 # 未定义变量在 bash 里默认为空字符串，`rm -rf "$DIR"/` 这种写法在 DIR 拼错时

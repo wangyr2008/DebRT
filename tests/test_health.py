@@ -197,6 +197,21 @@ class DetectsProblems(unittest.TestCase):
         # pppd 的 usepeerdns 会改写 resolv.conf → 路由器自身绕过 dnsmasq
         self.assertIn("dns:resolv_conf", self._failed(resolv=False))
 
+    def test_resolv_conf_with_extra_nameserver_is_unhealthy(self):
+        """子串匹配会被「还挂着运营商 DNS」骗过——glibc 可能用第二条。"""
+        e = Env()
+        self.addCleanup(e.close)
+        with open(os.path.join(e.root, "etc", "resolv.conf"), "w") as f:
+            f.write("nameserver 127.0.0.1\nnameserver 211.138.164.6\n")
+        self.assertIn("dns:resolv_conf", e.failed_names())
+
+    def test_resolv_conf_prefix_match_is_unhealthy(self):
+        e = Env()
+        self.addCleanup(e.close)
+        with open(os.path.join(e.root, "etc", "resolv.conf"), "w") as f:
+            f.write("nameserver 127.0.0.10\n")
+        self.assertIn("dns:resolv_conf", e.failed_names())
+
     def test_converge_failed_marker(self):
         self.assertIn("state:converge_failed", self._failed(converge_failed=True))
 

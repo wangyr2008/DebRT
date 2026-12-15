@@ -13,12 +13,14 @@
 #   · `dert-pppoe-watchdog.timer` 从每分钟降到每 15 分钟，只作为兜底
 #     （netwatch 挂掉或事件丢失时仍能收敛）。
 set -u
-CFG="/etc/dert/config.json"
-FLAG="/run/dert/pppoe-watchdog-miss"
+# 测试缝：DERT_FSROOT 未设时为空串，路径与生产完全等价
+FS="${DERT_FSROOT:-}"
+CFG="${FS}/etc/dert/config.json"
+FLAG="${FS}/run/dert/pppoe-watchdog-miss"
 UNIT="dert-pppoe.service"
 
 [ -f "$CFG" ] || exit 0
-mkdir -p /run/dert 2>/dev/null || true
+mkdir -p "${FS}/run/dert" 2>/dev/null || true
 
 # 一次 python 读出「上网方式 + WAN 口名」。
 # 此前每次运行起 2 个 python3 进程读同一份 JSON，而它原本每分钟跑一次
@@ -44,8 +46,7 @@ fi
 
 # C-6：WAN 口无缆线时不清 flag 也不重启——pppd persist 本就在重试，
 # 此刻重启只是无意义搅动；载波恢复由热插拔钩子负责轻推
-if [ -n "$WPORT" ] && [ "$(cat /sys/class/net/$WPORT/carrier 2>/dev/null || echo 0)" != "1" ]; then
-  rm -f "$FLAG" 2>/dev/null
+if [ -n "$WPORT" ] && [ "$(cat "${FS}/sys/class/net/$WPORT/carrier" 2>/dev/null || echo 0)" != "1" ]; then
   exit 0
 fi
 

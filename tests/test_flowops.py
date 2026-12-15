@@ -307,6 +307,12 @@ class TestFlowLogParse(FlowCase):
         self.assertEqual(d["counts"]["direct"], 1)
         self.assertEqual(d["counts"]["dns"], 1)
 
+    def test_total_counts_before_limit(self):
+        """total 是截断前的总数，不是 len(records)。"""
+        d = self.f.show(10, True, limit=1)
+        self.assertEqual(d["total"], 3)
+        self.assertEqual(len(d["records"]), 1)
+
 
 class TestSingboxJoin(FlowCase):
     """singbox 路径的真实目标：内核日志里是重定向目标，得靠 sing-box 日志补。
