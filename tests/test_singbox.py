@@ -294,5 +294,49 @@ class DashSet(Base):
             self.call(self.S.act_dash_set, stdin=json.dumps({"url": "javascript:alert(1)"}))
 
 
+class Controls(Base):
+    """服务开关：`_require_unit` 必须看输出内容，不只看返回码。"""
+
+    def _path(self):
+        os.environ["PATH"] = self.bin + os.pathsep + os.environ.get("PATH", "")
+
+    def test_ctl_rejects_when_unit_not_listed(self):
+        # `systemctl list-unit-files <不存在>` 也返回 0，只打印 "0 unit files listed."
+        self.fake_bin("systemctl", 'echo "0 unit files listed."; exit 0')
+        self._path()
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit) as cm:
+            with redirect_stdout(buf):
+                self.S.act_ctl("start")
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(json.loads(buf.getvalue())["code"], "SB_NOT_INSTALLED")
+
+    def test_autostart_rejects_when_unit_not_listed(self):
+        self.fake_bin("systemctl", 'echo "0 unit files listed."; exit 0')
+        self._path()
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit):
+            with redirect_stdout(buf):
+                self.S.act_autostart("on")
+        self.assertEqual(json.loads(buf.getvalue())["code"], "SB_NOT_INSTALLED")
+
+    def test_ctl_succeeds_when_unit_present(self):
+        self.fake_bin("systemctl", 'echo "sing-box.service enabled enabled"; exit 0')
+        self._path()
+        d = self.call(self.S.act_ctl, "start")
+        self.assertTrue(d["ok"])
+
+    def test_autostart_reports_enable_failure(self):
+        self.fake_bin("systemctl",
+                      'case "$1" in list-unit-files) echo "sing-box.service enabled enabled"; exit 0 ;; esac; exit 1')
+        self._path()
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit) as cm:
+            with redirect_stdout(buf):
+                self.S.act_autostart("on")
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(json.loads(buf.getvalue())["code"], "SB_CTL_FAIL")
+
+
 if __name__ == "__main__":
     unittest.main()

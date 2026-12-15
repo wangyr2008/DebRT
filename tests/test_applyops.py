@@ -731,3 +731,33 @@ class DnsFragmentRefresh(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResolvAtomicWrite(unittest.TestCase):
+    """`sync_dns_upstream` 写 resolv.conf 必须原子替换。
+
+    此前直接 `open(resolv, "w")` 截断写：并发解析在截断窗口里会读到空文件。
+    """
+
+    def setUp(self):
+        self.s = Sandbox()
+        hook = os.path.join(self.s.td, "etc/networkd-dispatcher/routable.d/70-dert-dns")
+        os.makedirs(os.path.dirname(hook), exist_ok=True)
+        with open(hook, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(hook, 0o755)
+        self.resolv = os.path.join(self.s.td, "etc/resolv.conf")
+
+    def tearDown(self):
+        self.s.close()
+
+    def test_rewrites_resolv_and_leaves_no_temp_file(self):
+        self.s.ip_out("enp1s0", "    inet 192.168.1.2/24 scope global enp1s0\n")
+        with open(self.resolv, "w", encoding="utf-8") as f:
+            f.write("nameserver 127.0.0.2\nnameserver 127.0.0.1\n")
+        self.s.a.sync_dns_upstream()
+        with open(self.resolv, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "nameserver 127.0.0.1\n")
+        leftovers = [f for f in os.listdir(os.path.dirname(self.resolv))
+                     if f.startswith(".dert-resolv.")]
+        self.assertEqual(leftovers, [], "原子写的临时文件未清理")

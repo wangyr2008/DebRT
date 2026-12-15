@@ -675,13 +675,17 @@ def get_backup(body, headers):
             f.write(buf.getvalue())
     else:
         priv("backup-create", out_path, timeout=120)
-    # 清理旧备份，仅保留最近 10 份
+    # 清理旧备份，仅保留最近 10 份（含本次；文件名按时间戳字典序即时间序）
     try:
         olds = sorted(f for f in os.listdir(BACKUP_DIR) if f.endswith(".tar.gz"))
         for f in olds[:-10]:
-            os.remove(os.path.join(BACKUP_DIR, f))
-    except OSError:
-        pass
+            try:
+                os.remove(os.path.join(BACKUP_DIR, f))
+            except OSError as e:
+                # 单个删不掉不阻断下载，但要留痕：静默吞掉会让备份目录无限增长
+                sys.stderr.write(f"[panel] 清理旧备份失败 {f}: {e}\n")
+    except OSError as e:
+        sys.stderr.write(f"[panel] 读取备份目录失败 {BACKUP_DIR}: {e}\n")
     try:
         with open(out_path, "rb") as f:
             data = f.read()

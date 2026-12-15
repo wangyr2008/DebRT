@@ -292,7 +292,8 @@ def sync_dns_upstream():
             _sh([hook, if_, "routable"], timeout=30)
         resolv = _fs("/etc/resolv.conf")
         try:
-            cur = open(resolv, encoding="utf-8", errors="replace").read()
+            with open(resolv, encoding="utf-8", errors="replace") as f:
+                cur = f.read()
         except OSError:
             cur = ""
         # v0.1.136 起本机 DNS 由 dert_dns 的 out 链转到 5353，resolv.conf 只该有
@@ -305,11 +306,27 @@ def sync_dns_upstream():
         have = [l.strip() for l in cur.splitlines()
                 if l.strip() and not l.strip().startswith("#")]
         if have != want:
+            # 原子写：同目录临时文件 + os.replace，避免截断窗口内解析读到空文件。
+            # 跟随符号链接（resolv.conf 可能指向别处）：替换真实目标而不是链接本身。
+            real = os.path.realpath(resolv)
+            d = os.path.dirname(real) or "."
+            tmp = os.path.join(d, ".dert-resolv." + os.urandom(4).hex())
             try:
-                with open(resolv, "w", encoding="utf-8") as f:
+                try:
+                    mode = os.stat(real).st_mode & 0o777
+                except OSError:
+                    mode = 0o644
+                with open(tmp, "w", encoding="utf-8") as f:
                     f.write("nameserver 127.0.0.1\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(tmp, mode)
+                os.replace(tmp, real)
             except OSError:
-                pass
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
 
 D10 = """# 由 DebRT 安装/收敛自动维护：sing-box 启动前等 WAN 就绪（防 auto_route 死循环）

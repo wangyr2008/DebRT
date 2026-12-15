@@ -461,9 +461,53 @@ def norm_upgrade(section, data, cur=None):
     return out
 
 
+def _lan_change_conflicts(result, cur):
+    """改 LAN 网段前，存量静态绑定 / 端口转发必须都能落进新网段。
+
+    v0.1.166 把「静态绑定必须在 LAN 子网内」提前到 norm_static 后，改 LAN 网段
+    变成死锁：lan 保存先过 validate，再由 netgen 报 STATIC_NOT_IN_LAN 回滚
+    （用户看到的是「保存失败并回滚」，错误还指向静态绑定）；反过来先把静态
+    绑定改到新网段，又被 norm_static 按**当前旧** LAN 拒绝。这里在保存层直接
+    拦并给出可操作路径（先删旧条目 → 改网段 → 按新网段重新添加），
+    不再让用户撞上「保存成功 → 自动回滚」。
+    """
+    if not (isinstance(cur, dict) and isinstance(result, dict)):
+        return
+    try:
+        net = ipaddress.IPv4Network("%s/%s" % (result.get("ip"), result.get("mask")),
+                                    strict=False)
+        lan_ip = ipaddress.IPv4Address(result.get("ip"))
+    except Exception:
+        return
+
+    def _outside(ip):
+        try:
+            addr = ipaddress.IPv4Address(str(ip))
+        except ValueError:
+            return True
+        return addr not in net or addr == lan_ip
+
+    bad = []
+    for s in (cur.get("static") or []):
+        if isinstance(s, dict) and _outside(s.get("ip")):
+            bad.append("静态绑定「%s」(%s)" % (s.get("name", ""), s.get("ip", "")))
+    for r in ((cur.get("firewall") or {}).get("portfw") or []):
+        if isinstance(r, dict) and r.get("enabled", True) and _outside(r.get("ip")):
+            bad.append("端口转发「%s」(%s)" % (r.get("name", ""), r.get("ip", "")))
+    if bad:
+        more = "" if len(bad) <= 5 else " 等 %d 项" % len(bad)
+        fail("LAN_CHANGE_CONFLICT",
+             "修改 LAN 网段后，以下条目将不在新网段 %s 内：%s%s"
+             % (net, "、".join(bad[:5]), more),
+             "请先在「DHCP 静态 IP 分配」/「端口转发」中删除这些条目，"
+             "修改 LAN 网段后再按新网段重新添加")
+
+
 def cross_validate(section, result, cur):
     """跨段交叉校验（保存层）：WAN 模式 × IPv6 模式组合约束。
     提取为独立函数以便 test_guards 直测（复审 v0.1.30 观察①）。"""
+    if section == "lan":
+        _lan_change_conflicts(result, cur)
     if not (cur and isinstance(cur.get("wan"), dict)):
         return
     cur_v6 = cur.get("ipv6", {})

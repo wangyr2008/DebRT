@@ -310,11 +310,15 @@ def config_set(section):
         if ok2:
             applyops.apply_stage_files(stage2, man2)
             applyops.cleanup_stale(man2)
-            # 只重放真正失败的动作；失败列表为空或全是验证项（如 "wan"）时
-            # 退回整段计划——旧配置需要把服务拉回一致状态。
-            plan = plan_for_section(section).split()
-            replay = [a for a in plan if a in failed] or plan
-            applyops.run_actions(" ".join(replay))
+            # 只重放真正失败的动作；失败列表为空或全是验证项（如 "wan"）时，
+            # 把本次**实际执行过**的动作（`acts`，已按 pppoe_needed 摘掉 pppoe）
+            # 按旧配置重放一遍。不能退回 plan_for_section(section)：它的 ipv6
+            # 段仍列着 pppoe，而 ipv6 保存并没有重拨——重放会误重启 dert-pppoe，
+            # 把用户宽带会话打断（审查复现：回滚日志出现 restart dert-pppoe）。
+            ran = acts.split()
+            replay = [a for a in ran if a in failed] or ran
+            if replay:
+                applyops.run_actions(" ".join(replay))
         shutil.rmtree(stage2, ignore_errors=True)
         if not err_hint:
             err_hint = "已自动恢复到修改前的可用配置，未生效的修改请检查后重试"

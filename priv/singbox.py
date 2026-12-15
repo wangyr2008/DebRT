@@ -162,8 +162,10 @@ def act_status():
 
 # ---------------------------------------------------------------- 服务开关
 def _require_unit():
-    if _run(["systemctl", "list-unit-files", "sing-box.service"]) is None or \
-            _run(["systemctl", "list-unit-files", "sing-box.service"]).returncode != 0:
+    # `systemctl list-unit-files <不存在>` 也返回 0（只打印 "0 unit files listed."），
+    # 只看返回码会让「未安装」时 start/enable 假成功（与 applyops / upgradeops 同判据）。
+    r = _run(["systemctl", "list-unit-files", "sing-box.service"])
+    if r is None or r.returncode != 0 or "sing-box.service" not in (r.stdout or ""):
         P.die("SB_NOT_INSTALLED", "sing-box 未安装", "请在「其他工具」页一键安装")
 
 
@@ -171,7 +173,10 @@ def act_ctl(act):
     _require_unit()
     if act not in ("start", "stop", "restart"):
         P.die("USAGE", "singbox-ops ctl 需要 start|stop|restart")
-    P.run(["systemctl", act, "sing-box.service"])
+    r = P.run(["systemctl", act, "sing-box.service"])
+    if r is None or r.returncode != 0:
+        P.die("SB_CTL_FAIL", f"sing-box {act} 执行失败",
+              "请检查 systemctl status sing-box 与 journalctl -u sing-box 的日志")
     note = ""
     if act == "restart":
         # sing-box 的 auto_redirect mark 方案是二进制内部值（≤1.14.4=0x2023/0x2024，
@@ -193,9 +198,12 @@ def act_autostart(on):
     if on not in ("on", "off"):
         P.die("USAGE", "singbox-ops autostart 需要 on|off")
     if on == "on":
-        P.run(["systemctl", "enable", "sing-box.service"])
+        r = P.run(["systemctl", "enable", "sing-box.service"])
     else:
-        P.run(["systemctl", "disable", "sing-box.service"])
+        r = P.run(["systemctl", "disable", "sing-box.service"])
+    if r is None or r.returncode != 0:
+        P.die("SB_CTL_FAIL", "开机自启设置失败",
+              "请检查 systemctl status sing-box 的单元状态后重试")
     P.ok_out(message="开机自启已" + ("开启" if on == "on" else "关闭"))
 
 

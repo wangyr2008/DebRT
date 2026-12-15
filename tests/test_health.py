@@ -25,7 +25,8 @@ class Env:
     """假根 + 假命令。默认全部健康，用例只改自己关心的那一项。"""
 
     def __init__(self, *, services_up=True, nft_rules=3,
-                 listening=True, resolv=True, converge_failed=False):
+                 listening=True, resolv=True, converge_failed=False,
+                 wan_mode="dhcp", down_unit=""):
         self.td = tempfile.mkdtemp(prefix="dert-health-")
         self.root = os.path.join(self.td, "root")
         self.bin = os.path.join(self.td, "bin")
@@ -34,7 +35,7 @@ class Env:
         os.makedirs(self.bin)
 
         with open(os.path.join(self.root, "etc", "dert", "config.json"), "w") as f:
-            json.dump({"version": 1}, f)
+            json.dump({"version": 1, "wan": {"mode": wan_mode}}, f)
         os.makedirs(os.path.join(self.root, "usr", "local", "lib", "dert"))
         with open(os.path.join(self.root, "usr", "local", "lib", "dert", "VERSION"), "w") as f:
             f.write("0.1.81\n")
@@ -53,8 +54,12 @@ class Env:
                         "th dport 53 redirect to :5353\n")
         nft_out += "}\n"
 
+        sc_body = 'exit %d' % (0 if services_up else 1)
+        if down_unit:
+            sc_body = ('case "$*" in *is-active*%s*) exit 1 ;; esac; exit %d'
+                       % (down_unit, 0 if services_up else 1))
         fakes = [
-            fake("systemctl", 'exit %d' % (0 if services_up else 1)),
+            fake("systemctl", sc_body),
             fake("nft", 'printf "%s" "$FAKE_NFT"'),
             # v0.1.139 起 health.py 查 TCP（-Hltn）：mDNS 也占 UDP 5353，
             # 用 UDP 判断会误报。按参数区分，TCP 侧单独给 FAKE_SS_TCP。
@@ -214,6 +219,25 @@ class DetectsProblems(unittest.TestCase):
 
     def test_converge_failed_marker(self):
         self.assertIn("state:converge_failed", self._failed(converge_failed=True))
+
+
+
+class PppoeOptional(unittest.TestCase):
+    """dert-pppoe 只在 PPPoE 上网时才是必须项（与 applyops.degraded_services 同判据）。
+
+    此前无条件检查：DHCP/静态 WAN 用户 dert-pppoe 本来就不运行，health 永远
+    healthy=false，真正的问题会被这条常驻误报淹掉。
+    """
+
+    def test_pppoe_down_is_unhealthy_on_pppoe(self):
+        e = Env(wan_mode="pppoe", down_unit="dert-pppoe")
+        self.addCleanup(e.close)
+        self.assertIn("service:dert-pppoe", e.failed_names())
+
+    def test_pppoe_down_skipped_on_dhcp(self):
+        e = Env(wan_mode="dhcp", down_unit="dert-pppoe")
+        self.addCleanup(e.close)
+        self.assertNotIn("service:dert-pppoe", e.failed_names())
 
 
 class OutputContract(unittest.TestCase):

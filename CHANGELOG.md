@@ -7,6 +7,44 @@
 
 ## [Unreleased]
 
+## [0.1.167] - 2026-12-16
+
+> 审查修复续版：修复 v0.1.166 引入/遗漏的三处高危问题（sing-box 开关假成功、
+> 改 LAN 网段被静态绑定锁死、回滚重放误重拨 PPPoE），并处理健康检查误报、
+> resolv.conf 原子写、`sb update` 失败回滚等中低优先级项。
+
+### Fixed
+
+- **sing-box 服务开关**：`_require_unit` 改为检查 `list-unit-files` 输出确实包含
+  `sing-box.service`（`<不存在>` 也返回 0）；`act_ctl` / `act_autostart` 检查
+  `systemctl` 返回码，失败报 `SB_CTL_FAIL`，不再假成功。
+- **改 LAN 网段死锁**：`validate.py` 新增 `_lan_change_conflicts`，保存 `lan` 段时
+  校验存量静态绑定 / 启用中的端口转发是否落在新网段内（且不与新 LAN IP 冲突），
+  不满足直接报 `LAN_CHANGE_CONFLICT` 并给出「先删旧条目 → 改网段 → 重新添加」的
+  路径，不再先保存成功再被 netgen 回滚。
+- **回滚重放误重拨 PPPoE**：`configops.py` 回滚重放改为基于本次实际执行的 `acts`
+  （已按 `pppoe_needed` 摘掉 pppoe），不再退回 `plan_for_section(section)`；
+  改账号 / 切模式确实重拨过的场景仍会重放 pppoe 恢复旧会话。
+- **健康检查误报**：`health.py` 的 `dert-pppoe` 只在 `wan.mode=="pppoe"` 时检查
+  （读不到配置按可选项跳过），与 `applyops.degraded_services` 同判据；DHCP / 静态
+  WAN 用户不再永久 `healthy=false`。
+- **resolv.conf 原子写**：`applyops.sync_dns_upstream` 改为同目录临时文件 + fsync +
+  `os.replace`，跟随符号链接替换真实目标并保留原权限。
+- **sb update 回滚**：`sb.sh` 覆盖配置前保留 `config.json.prev.*`，重启失败自动恢复
+  旧配置并重启，失败原因区分「已回滚」与「回滚失败」。
+- **sb uninstall**：删除 sing-box 内核二进制（否则 `command -v sing-box` 恒为真、
+  面板永远回不到「未安装」）；保留 DebRT 生成的 `00-dert-dns.json`；提示文案不再
+  误称删除 `sb`。
+- **版本比较**：`sb.sh` 安装流程改用 `sort -V`（`sb_ver_ge`），本地版本高于最新
+  发布时不再误报「发现新版本」并降级。
+- **备份轮转**：`panel/api.py` 清理旧备份失败不再静默吞掉，写 stderr 进 journal。
+- **routecheck**：`_dns_query_tcp` 长度前缀改为循环短读，短响应抛可读错误。
+
+### Tests
+
+- 新增 15 条行为测试（test_singbox / test_validate_rules / test_configops /
+  test_health / test_applyops）；全量 619 测试 OK，守卫 / 棘轮（138/138）通过。
+
 ## [0.1.166] - 2026-12-15
 
 > 全项目审查后的修复与优化版本：高优先级 5 类（会直接导致真机故障或功能失效）、

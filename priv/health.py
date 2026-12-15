@@ -48,8 +48,24 @@ def check(checks, name, ok, detail=""):
     return bool(ok)
 
 
+def _pppoe_mode():
+    """是否 PPPoE 上网：True/False；读不到配置返回 None（按可选项处理）。"""
+    try:
+        with open(E + "/config.json", encoding="utf-8") as f:
+            return (json.load(f).get("wan") or {}).get("mode") == "pppoe"
+    except Exception:
+        return None
+
+
 def service_checks(checks):
+    # dert-pppoe 只在 PPPoE 接入时才是必须项（与 applyops.degraded_services 同判据）。
+    # 此前无条件检查：DHCP/静态 WAN 用户永远 healthy=false，告警被淹。
+    pppoe = _pppoe_mode()
     for s in SERVICES:
+        if s == "dert-pppoe" and pppoe is not True:
+            check(checks, f"service:{s}", True,
+                  "跳过（非 PPPoE 上网）" if pppoe is False else "跳过（读不到配置）")
+            continue
         rc, _ = run(["systemctl", "is-active", "--quiet", s])
         check(checks, f"service:{s}", rc == 0, "active" if rc == 0 else "inactive")
 

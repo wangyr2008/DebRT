@@ -242,6 +242,39 @@ class Rollback(Base):
         self.assertEqual(sum("restart systemd-networkd" in c for c in calls), 1,
                          "未失败的 networkd 不应在回滚时被重复重启")
 
+    def test_rollback_after_verify_failure_does_not_redial_pppoe(self):
+        """回滚重放必须基于本次实际执行的 acts，而不是 plan_for_section。
+
+        ipv6 段的 plan 列着 pppoe（靠 pppoe_needed 摘掉），但 ipv6 保存并不重拨；
+        回滚重放若退回 plan_for_section，就会误重启 dert-pppoe 打断宽带会话。
+        """
+        cfg = self.cfg()
+        cfg["wan"].update(mode="pppoe", username="13800000000")
+        cfg["ipv6"] = {"enabled": True, "mode": "native", "dns_mode": "auto", "dns": []}
+        self.s.write_cfg(cfg)
+        self.fake_ip("ppp0")                     # 改动前 WAN 可用（pre_wan=True）
+        self.co.wait_wan = lambda t: False       # 改动后 WAN 验证失败
+        self.s.clear_calls()
+        rc, out = self.set_section("ipv6", {"enabled": False})
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "APPLY_ROLLED_BACK")
+        bad = [c for c in self.s.calls() if "dert-pppoe" in c]
+        self.assertEqual(bad, [], f"回滚不应重拨 PPPoE：{bad}")
+
+    def test_rollback_after_redial_restores_pppoe(self):
+        """本次确实重拨过（改账号）→ 回滚必须重放 pppoe，把旧会话拉回来。"""
+        cfg = self.cfg()
+        cfg["wan"].update(mode="pppoe", username="old-user")
+        self.s.write_cfg(cfg)
+        self.fake_ip("ppp0")
+        self.co.wait_wan = lambda t: False
+        self.s.clear_calls()
+        rc, out = self.set_section("wan", {"mode": "pppoe", "username": "new-user"})
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "APPLY_ROLLED_BACK")
+        self.assertGreaterEqual(sum("restart dert-pppoe" in c for c in self.s.calls()), 2,
+                                "正常路径重拨 1 次 + 回滚重放 1 次")
+
 
 if __name__ == "__main__":
     unittest.main()

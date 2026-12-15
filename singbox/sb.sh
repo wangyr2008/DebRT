@@ -184,6 +184,14 @@ sb_local_version() {
     printf '%s' "${v#v}"
 }
 
+# 版本比较：$1 不低于 $2（sort -V 语义）。字符串比较会把「本地已更新」误判成
+# 「发现新版本」并降级安装（如本地 1.10.0、最新 1.9.0）。
+sb_ver_ge() {
+    [[ -n "$1" && -n "$2" ]] || return 1
+    [[ "$1" == "$2" ]] && return 0
+    [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" == "$2" ]]
+}
+
 sb_do_install() {
     local force="${1:-}"
     sb_ensure_curl || return 1
@@ -206,14 +214,16 @@ sb_do_install() {
         sb_warn "没能自动取到版本号，交给官方脚本自己查（可能遇到 API 限流）"
     fi
 
-    # 版本已经一样就不重复下载了
-    if [[ -n "$cur" && -n "$ver" && "$cur" == "$ver" && "$force" != "--force" ]]; then
+    # 版本已经一样（或本地更新）就不重复下载了
+    if [[ -n "$cur" && -n "$ver" ]] && sb_ver_ge "$cur" "$ver" && [[ "$force" != "--force" ]]; then
         sb_info "已是最新版本 v${cur}，跳过下载"
         sb_info "如需强制重装：sb install --force"
     else
         if [[ -n "$cur" && -n "$ver" ]]; then
             if [[ "$cur" == "$ver" ]]; then
                 sb_info "强制重装 v${cur}（官方脚本，走 gh-proxy 加速）..."
+            elif sb_ver_ge "$cur" "$ver"; then
+                sb_info "本地版本 v${cur} 不低于最新 v${ver}，重新安装 v${ver} ..."
             else
                 sb_info "发现新版本，开始升级 v${cur} -> v${ver} ..."
             fi
@@ -323,7 +333,7 @@ sb_do_update() {
         return 1
     fi
 
-    local url tmp
+    local url tmp bak=""
     url="$(head -n 1 "$URL_FILE" | tr -d '\r' | tr -d '[:space:]')"
     tmp="$(mktemp /tmp/sing-box.XXXXXX.json)" || { sb_err "创建临时文件失败"; return 1; }
 
@@ -349,14 +359,35 @@ sb_do_update() {
         return 1
     fi
 
+    # sing-box check 只做静态校验，通过 check 的新配置仍可能起不来：
+    # 覆盖前先留一份旧配置，重启失败时回滚，不能让用户丢掉还能用的旧配置
+    if [[ -s "$CONF_FILE" ]]; then
+        bak="$(mktemp "${CONF_FILE}.prev.XXXXXX")" || bak=""
+        if [[ -n "$bak" ]] && ! cp -p -- "$CONF_FILE" "$bak" 2>/dev/null; then
+            rm -f -- "$bak"
+            bak=""
+        fi
+    fi
+
     install -m 0600 -- "$tmp" "$CONF_FILE"
     rm -f "$tmp"
     sb_info "新配置已写入 $CONF_FILE"
 
     if sb_restart_service; then
+        [[ -n "$bak" ]] && rm -f -- "$bak"
         sb_record_update 1 ""
     else
-        sb_record_update 0 "新配置已写入但服务重启失败（见 journalctl -u sing-box）"
+        if [[ -n "$bak" && -s "$bak" ]]; then
+            sb_warn "新配置未能启动，正在回滚到原配置..."
+            if install -m 0600 -- "$bak" "$CONF_FILE" && sb_restart_service; then
+                rm -f -- "$bak"
+                sb_record_update 0 "新配置未能启动，已自动回滚到原配置（见 journalctl -u sing-box）"
+            else
+                sb_record_update 0 "新配置未能启动，且回滚失败（见 journalctl -u sing-box）"
+            fi
+        else
+            sb_record_update 0 "新配置已写入但服务重启失败（见 journalctl -u sing-box）"
+        fi
         return 1
     fi
 }
@@ -499,7 +530,7 @@ sb_toggle_autoupdate() {
 sb_do_uninstall() {
     local sure="${1:-}"
     if [[ "$sure" != "--yes" ]]; then
-        sb_info "将要卸载 sing-box：停止并禁用服务、删除每日自动更新、删除 ${SB_BIN} 与 ${CONF_DIR}（内核、订阅与全部节点数据）。"
+        sb_info "将要卸载 sing-box：停止并禁用服务、删除每日自动更新、删除 sing-box 内核与 ${CONF_DIR}（订阅与全部节点数据）；DebRT 的 DNS 分流片段会保留。"
         sb_info "卸载前会在 /var/lib/dert/ 留一份 ${CONF_DIR} 的 tar 备份。"
         if [[ ! -t 0 ]]; then
             sb_warn "非交互环境：请带 --yes 明确执行（sb uninstall --yes）"
@@ -512,6 +543,20 @@ sb_do_uninstall() {
 
     systemctl disable --now "$SVC_NAME" 2>/dev/null || true
     rm -f "$CRON_FILE"
+    local sbbin="" keep_dns=""
+    sbbin="$(command -v sing-box 2>/dev/null || true)"
+    # DebRT 自己生成的 DNS 分流片段（00-dert-dns.json）不属于 sing-box 数据，先留出来
+    if [[ -f "$CONF_DIR/00-dert-dns.json" ]]; then
+        local kd
+        kd="$(mktemp /tmp/dert-sbdns.XXXXXX)" || kd=""
+        if [[ -n "$kd" ]]; then
+            if cp -p -- "$CONF_DIR/00-dert-dns.json" "$kd" 2>/dev/null; then
+                keep_dns="$kd"
+            else
+                rm -f -- "$kd"
+            fi
+        fi
+    fi
     if [[ -d "$CONF_DIR" ]]; then
         mkdir -p /var/lib/dert
         local bak="/var/lib/dert/singbox-uninstall-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
@@ -519,9 +564,17 @@ sb_do_uninstall() {
             && sb_info "原配置已备份：${bak}"
         rm -rf "$CONF_DIR"
     fi
+    if [[ -n "$keep_dns" && -s "$keep_dns" ]]; then
+        mkdir -p "$CONF_DIR" && install -m 0644 -- "$keep_dns" "$CONF_DIR/00-dert-dns.json"
+    fi
+    [[ -n "$keep_dns" ]] && rm -f -- "$keep_dns"
     rm -f /etc/sysctl.d/99-sing-box.conf
     # A-05：不删 $SB_BIN——它是 DebRT 下发的管理入口，不属于"内核+订阅数据"；
     # 删掉它面板就永远无法重装（全新安装机器点一次卸载即永久卡死）
+    # 内核二进制要删：面板按 `command -v sing-box` 判「已安装」，留着就永远回不到未安装
+    if [[ -n "$sbbin" && -f "$sbbin" && "$sbbin" != "$SB_BIN" ]]; then
+        rm -f -- "$sbbin" && sb_info "已删除内核：${sbbin}"
+    fi
     sb_info "sing-box 已卸载（DebRT 面板将回到「未安装」状态，可随时一键重装）"
 }
 

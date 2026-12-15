@@ -265,6 +265,52 @@ class TestUpgradeSourceRules(unittest.TestCase):
             self.assertFalse(v.url_host_blacklisted(host), f"{host} 应放行")
 
 
+class TestLanMigration(unittest.TestCase):
+    """改 LAN 网段时旧静态绑定/端口转发不在新网段内 → 保存层直接拦。
+
+    v0.1.166 把「静态绑定必须在 LAN 子网内」提前到 norm_static 后出现死锁：
+    lan 保存先过 validate，再由 netgen 报 STATIC_NOT_IN_LAN 回滚（用户看到
+    「保存失败并回滚」）；反过来先把静态绑定改到新网段又被按旧 LAN 拒绝。
+    现在保存层给出 LAN_CHANGE_CONFLICT 与可操作路径。
+    """
+
+    CUR = {"lan": {"ip": "192.168.10.1", "mask": "255.255.255.0"},
+           "wan": {"mode": "dhcp"},
+           "static": [{"name": "nas", "ip": "192.168.10.50", "mac": "AA:BB:CC:DD:EE:FF"}],
+           "firewall": {"portfw": [
+               {"name": "web", "ip": "192.168.10.60", "enabled": True}]}}
+
+    def test_lan_change_blocked_by_old_static(self):
+        rc, out = support.run_validate(
+            "lan", {"ip": "192.168.20.1", "mask": "255.255.255.0"}, self.CUR)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "LAN_CHANGE_CONFLICT")
+        self.assertIn("nas", out["message"])
+        self.assertIn("静态", out["hint"])
+
+    def test_lan_change_blocked_by_old_portfw(self):
+        cur = dict(self.CUR, static=[])
+        rc, out = support.run_validate(
+            "lan", {"ip": "192.168.20.1", "mask": "255.255.255.0"}, cur)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "LAN_CHANGE_CONFLICT")
+        self.assertIn("web", out["message"])
+
+    def test_lan_change_blocked_when_new_lan_ip_is_static(self):
+        rc, out = support.run_validate(
+            "lan", {"ip": "192.168.10.50", "mask": "255.255.255.0"}, self.CUR)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["code"], "LAN_CHANGE_CONFLICT")
+
+    def test_lan_change_allowed_without_conflicts(self):
+        cur = {"lan": {"ip": "192.168.10.1", "mask": "255.255.255.0"},
+               "wan": {"mode": "dhcp"}, "static": [],
+               "firewall": {"portfw": []}}
+        rc, out = support.run_validate(
+            "lan", {"ip": "192.168.20.1", "mask": "255.255.255.0"}, cur)
+        self.assertEqual(rc, 0, out)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -908,7 +908,15 @@ def _dns_query_tcp(host, port, name, qtype, timeout):
     tid, pkt = _build_query(name, qtype)
     with socket.create_connection((host, port), timeout=timeout) as s:
         s.sendall(struct.pack("!H", len(pkt)) + pkt)
-        n = struct.unpack("!H", s.recv(2))[0]
+        hdr = b""
+        while len(hdr) < 2:
+            chunk = s.recv(2 - len(hdr))
+            if not chunk:
+                break
+            hdr += chunk
+        if len(hdr) < 2:
+            raise ValueError("TCP DNS 响应缺少长度前缀")
+        n = struct.unpack("!H", hdr)[0]
         data = b""
         while len(data) < n:
             chunk = s.recv(n - len(data))
